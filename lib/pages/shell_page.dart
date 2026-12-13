@@ -170,7 +170,9 @@ class _ShellPageState extends State<ShellPage> {
   }
 
   Future<void> _openPlayer() {
-    AppLog.instance.trace('lib/pages/shell_page.dart::_ShellPageState._openPlayer');
+    AppLog.instance.trace(
+      'lib/pages/shell_page.dart::_ShellPageState._openPlayer',
+    );
     return AppLog.instance.runWithErrorScope(() async {
       AppLog.instance.trace(
         'lib/pages/shell_page.dart::_ShellPageState._openPlayer.closure#1',
@@ -199,7 +201,11 @@ class _ShellPageState extends State<ShellPage> {
 
   static const _destinations = [
     (label: '发现', icon: Icons.explore_outlined, selected: Icons.explore),
-    (label: '书架', icon: Icons.library_music_outlined, selected: Icons.library_music),
+    (
+      label: '书架',
+      icon: Icons.library_music_outlined,
+      selected: Icons.library_music,
+    ),
     (label: '下载', icon: Icons.download_outlined, selected: Icons.download),
     (label: '设置', icon: Icons.settings_outlined, selected: Icons.settings),
   ];
@@ -277,8 +283,8 @@ class _ShellPageState extends State<ShellPage> {
         final useRail = availableWidth >= 840;
         final expandedRail = availableWidth >= 1440;
         final compact = availableWidth < (usesWindowHeader ? 600 : 320);
-        final showPageHeader = useRail || usesWindowHeader ||
-            _selectedIndex >= 2;
+        final showPageHeader =
+            useRail || usesWindowHeader || _selectedIndex >= 2;
         final title = _destinations[_selectedIndex].label;
         final theme = Theme.of(context);
         final colors = theme.colorScheme;
@@ -324,7 +330,8 @@ class _ShellPageState extends State<ShellPage> {
                         itemBuilder: (_) {
                           AppLog.instance.trace(
                             "lib/pages/shell_page.dart::_ShellPageState.build.closure#1.closure#2",
-                          );                          return [
+                          );
+                          return [
                             const PopupMenuItem(
                               value: 'mini',
                               child: Text('收起到小窗'),
@@ -371,7 +378,7 @@ class _ShellPageState extends State<ShellPage> {
                         unselectedLabelTextStyle: railLabelStyle?.copyWith(
                           color: colors.onSurfaceVariant,
                         ),
-                        indicatorColor: colors.primaryContainer,
+                        indicatorColor: AppPalette.of(context).sunken,
                         selectedIconTheme: IconThemeData(
                           color: colors.onPrimaryContainer,
                           size: 22,
@@ -435,37 +442,35 @@ class _ShellPageState extends State<ShellPage> {
                       ),
                       Expanded(
                         child: Padding(
-                          padding: EdgeInsets.only(
-                            bottom: useRail ? 0 : 8,
-                          ),
+                          padding: EdgeInsets.only(bottom: useRail ? 0 : 8),
                           child: _ShellPageStack(
                             index: _selectedIndex,
                             onScrolling: _reportScrolling,
                             children: [
-                                            _CompactNavigationPage(
-                              child: HomePage(
-                                runtime: widget.runtime,
-                                onDownload: _download,
-                                onPlayAlbum: widget.runtime.player.playAlbum,
+                              _CompactNavigationPage(
+                                child: HomePage(
+                                  runtime: widget.runtime,
+                                  onDownload: _download,
+                                  onPlayAlbum: widget.runtime.player.playAlbum,
+                                ),
                               ),
-                            ),
-                            _CompactNavigationPage(
-                              child: ListeningPage(
-                                runtime: widget.runtime,
-                                onDownload: _download,
-                                onPlayAlbum: widget.runtime.player.playAlbum,
-                                onOpenDownloads: _openDownloadsTab,
-                                onOpenSettings: _openSettingsTab,
-                                onOpenDiscover: _openDiscoverTab,
+                              _CompactNavigationPage(
+                                child: ListeningPage(
+                                  runtime: widget.runtime,
+                                  onDownload: _download,
+                                  onPlayAlbum: widget.runtime.player.playAlbum,
+                                  onOpenDownloads: _openDownloadsTab,
+                                  onOpenSettings: _openSettingsTab,
+                                  onOpenDiscover: _openDiscoverTab,
+                                ),
                               ),
-                            ),
-                            DownloadPage(runtime: widget.runtime),
-                            SettingsPage(
-                              appearance: widget.appearance,
-                              runtime: widget.runtime,
-                              updates: _updates,
-                            ),
-                          ],
+                              DownloadPage(runtime: widget.runtime),
+                              SettingsPage(
+                                appearance: widget.appearance,
+                                runtime: widget.runtime,
+                                updates: _updates,
+                              ),
+                            ],
                           ),
                         ),
                       ),
@@ -536,9 +541,7 @@ class _CompactNavigationPage extends StatelessWidget {
       removeTop: compact,
       child: compact
           ? Padding(
-              padding: EdgeInsets.only(
-                top: MediaQuery.paddingOf(context).top,
-              ),
+              padding: EdgeInsets.only(top: MediaQuery.paddingOf(context).top),
               child: child,
             )
           : child,
@@ -652,43 +655,43 @@ class _ShellPageStackState extends State<_ShellPageStack> {
     return NotificationListener<ScrollNotification>(
       onNotification: _onScroll,
       child: Stack(
-      fit: StackFit.expand,
-      children: [
-        for (var index = 0; index < widget.children.length; index++)
-          Offstage(
-            offstage: index != widget.index && !_leaving.contains(index),
-            child: TickerMode(
-              enabled: index == widget.index || _leaving.contains(index),
-              child: ExcludeFocus(
-                excluding: index != widget.index,
-                child: ExcludeSemantics(
+        fit: StackFit.expand,
+        children: [
+          for (var index = 0; index < widget.children.length; index++)
+            Offstage(
+              offstage: index != widget.index && !_leaving.contains(index),
+              child: TickerMode(
+                enabled: index == widget.index || _leaving.contains(index),
+                child: ExcludeFocus(
                   excluding: index != widget.index,
-                  child: IgnorePointer(
-                    ignoring: index != widget.index,
-                    child: AnimatedOpacity(
-                      opacity: index == widget.index ? 1 : 0,
-                      duration: _disableAnimations
-                          ? Duration.zero
-                          : const Duration(milliseconds: 180),
-                      curve: Curves.easeOutCubic,
-                      onEnd: () {
-                        AppLog.instance.trace(
-                          "lib/pages/shell_page.dart::_ShellPageStackState.build.closure#1",
-                        );
-                        _finishTransition(index);
-                      },
-                      child: RepaintBoundary(
-                        // Keep portal children under the same visibility and
-                        // semantics gates as their page while it fades out.
-                        child: Overlay.wrap(child: widget.children[index]),
+                  child: ExcludeSemantics(
+                    excluding: index != widget.index,
+                    child: IgnorePointer(
+                      ignoring: index != widget.index,
+                      child: AnimatedOpacity(
+                        opacity: index == widget.index ? 1 : 0,
+                        duration: _disableAnimations
+                            ? Duration.zero
+                            : const Duration(milliseconds: 180),
+                        curve: Curves.easeOutCubic,
+                        onEnd: () {
+                          AppLog.instance.trace(
+                            "lib/pages/shell_page.dart::_ShellPageStackState.build.closure#1",
+                          );
+                          _finishTransition(index);
+                        },
+                        child: RepaintBoundary(
+                          // Keep portal children under the same visibility and
+                          // semantics gates as their page while it fades out.
+                          child: Overlay.wrap(child: widget.children[index]),
+                        ),
                       ),
                     ),
                   ),
                 ),
               ),
             ),
-          ),
-      ],
+        ],
       ),
     );
   }

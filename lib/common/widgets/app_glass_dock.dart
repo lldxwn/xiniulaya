@@ -264,9 +264,6 @@ class _DockItem extends StatelessWidget {
                         borderRadius: BorderRadius.circular(
                           AppMetric.radiusDockPill,
                         ),
-                        border: Border.all(
-                          color: palette.accent.withValues(alpha: .16),
-                        ),
                       ),
                       child: const SizedBox.expand(),
                     ),

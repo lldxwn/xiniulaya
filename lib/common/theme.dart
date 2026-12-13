@@ -10,8 +10,9 @@ import '../services/app_log.dart';
 import '../storage/app_storage.dart';
 
 class AppAppearance extends ChangeNotifier {
-  /// 朱砂印红 — the one accent the paper-and-ink palette borrows.
-  static const defaultSeedColor = 0xFFC4553B;
+  /// 朱砂 — the single brand accent. Deliberately deeper than 0xFFC4553B so it
+  /// reads as ink on white instead of a warning red.
+  static const defaultSeedColor = 0xFFC0453A;
 
   AppAppearance(this.storage) {
     AppLog.instance.trace("lib/common/theme.dart::AppAppearance.new");
@@ -59,10 +60,10 @@ class AppAppearance extends ChangeNotifier {
         oledBlack is! bool) {
       throw const FormatException('外观设置无效，请恢复有效备份');
     }
-    // 0xFFCF4A3A was the old default seed. Treat it as "never customised" so
-    // existing installs pick up the new 朱砂 accent instead of keeping the
-    // pre-redesign orange-red.
-    _seedColor = color == 0xFFCF4A3A
+    // Both old defaults (0xFFCF4A3A, 0xFFC4553B) are treated as "never
+    // customised" so existing installs land on the current 朱砂 instead of
+    // keeping a colour that no longer exists in the palette.
+    _seedColor = color == 0xFFCF4A3A || color == 0xFFC4553B
         ? const Color(defaultSeedColor)
         : Color(color);
     _textScale = scale.toDouble();
@@ -220,22 +221,22 @@ class AppPalette extends ThemeExtension<AppPalette> {
 
   /// Neutral light palette used when a [Theme] carries no [AppPalette].
   static const lightFallback = AppPalette(
-    bg: Color(0xFFF6F4EF),
+    bg: Color(0xFFFFFFFF),
     surface: Color(0xFFFFFFFF),
     raised: Color(0xFFFFFFFF),
-    sunken: Color(0xFFEDEAE3),
-    textPrimary: Color(0xFF171614),
-    textSecondary: Color(0xFF6B6862),
-    textFaint: Color(0xFF9A968D),
-    hairline: Color(0xFFE6E2D9),
-    hairlineStrong: Color(0xFFD3CEC2),
-    accent: Color(0xFFC4553B),
-    accentSoft: Color(0xFFF8E8E2),
+    sunken: Color(0xFFF4F5F7),
+    textPrimary: Color(0xFF14161A),
+    textSecondary: Color(0xFF5B6270),
+    textFaint: Color(0xFF969CA6),
+    hairline: Color(0xFFEDEEF1),
+    hairlineStrong: Color(0xFFDCDFE4),
+    accent: Color(0xFFC0453A),
+    accentSoft: Color(0xFFFBEEEB),
     onAccent: Color(0xFFFFFFFF),
-    glassTop: Color(0x9EFFFFFF),
-    glassBottom: Color(0x66FFFFFF),
-    glassEdge: Color(0xCCFFFFFF),
-    scrim: Color(0x70000000),
+    glassTop: Color(0xE0FFFFFF),
+    glassBottom: Color(0xB8FFFFFF),
+    glassEdge: Color(0xF2FFFFFF),
+    scrim: Color(0x66000000),
   );
 
   /// Page background.
@@ -636,48 +637,49 @@ AppPalette _buildPalette({
 
   final dark = brightness == Brightness.dark;
   final oled = dark && oledBlack;
+  // Pure white canvas. Layers are separated by hairlines and by the neutral
+  // #F4F5F7 well, never by a tinted background: an accent-tinted page is what
+  // made the previous warm beige version feel dirty on real screens.
   final bg = oled
       ? const Color(0xFF000000)
       : dark
-      ? const Color(0xFF0E0F0E)
-      : const Color(0xFFF6F4EF);
+      ? const Color(0xFF0E0F11)
+      : const Color(0xFFFFFFFF);
   final surface = oled
       ? const Color(0xFF000000)
       : dark
-      ? const Color(0xFF171817)
+      ? const Color(0xFF17181B)
       : const Color(0xFFFFFFFF);
-  // Dark mode is not an inversion: the accent is lifted to #E0705A so it keeps
-  // roughly 4.5:1 on the warm charcoal instead of sinking into it.
   final accent = dark ? _liftForDark(accentSeed) : accentSeed;
   return AppPalette(
     bg: bg,
     surface: surface,
     raised: oled
-        ? const Color(0xFF101110)
+        ? const Color(0xFF101114)
         : dark
-        ? const Color(0xFF1D1F1D)
+        ? const Color(0xFF1F2125)
         : const Color(0xFFFFFFFF),
     sunken: oled
-        ? const Color(0xFF0A0B0A)
+        ? const Color(0xFF0B0C0E)
         : dark
-        ? const Color(0xFF131513)
-        : const Color(0xFFEDEAE3),
-    textPrimary: dark ? const Color(0xFFF2F0EA) : const Color(0xFF171614),
-    textSecondary: dark ? const Color(0xFFA6A29A) : const Color(0xFF6B6862),
-    textFaint: dark ? const Color(0xFF726F69) : const Color(0xFF9A968D),
-    hairline: dark ? const Color(0xFF2B2D2A) : const Color(0xFFE6E2D9),
-    hairlineStrong: dark ? const Color(0xFF3B3E3A) : const Color(0xFFD3CEC2),
+        ? const Color(0xFF121316)
+        : const Color(0xFFF4F5F7),
+    textPrimary: dark ? const Color(0xFFF2F3F5) : const Color(0xFF14161A),
+    textSecondary: dark ? const Color(0xFF9CA3AE) : const Color(0xFF5B6270),
+    textFaint: dark ? const Color(0xFF6C737D) : const Color(0xFF969CA6),
+    hairline: dark ? const Color(0xFF272A30) : const Color(0xFFEDEEF1),
+    hairlineStrong: dark ? const Color(0xFF383C44) : const Color(0xFFDCDFE4),
     accent: accent,
     // Opaque wash keeps text contrast predictable on every neutral surface.
     accentSoft: Color.alphaBlend(
-      accent.withValues(alpha: dark ? .18 : .12),
+      accent.withValues(alpha: dark ? .18 : .09),
       dark ? bg : Colors.white,
     ),
     onAccent: dark ? const Color(0xFF1A0F0C) : const Color(0xFFFFFFFF),
-    glassTop: dark ? const Color(0x1AFFFFFF) : const Color(0x9EFFFFFF),
-    glassBottom: dark ? const Color(0x0AFFFFFF) : const Color(0x66FFFFFF),
-    glassEdge: dark ? const Color(0x38FFFFFF) : const Color(0xCCFFFFFF),
-    scrim: dark ? const Color(0x8A000000) : const Color(0x70000000),
+    glassTop: dark ? const Color(0x2EFFFFFF) : const Color(0xE0FFFFFF),
+    glassBottom: dark ? const Color(0x14FFFFFF) : const Color(0xB8FFFFFF),
+    glassEdge: dark ? const Color(0x38FFFFFF) : const Color(0xF2FFFFFF),
+    scrim: dark ? const Color(0x8A000000) : const Color(0x66000000),
   );
 }
 
@@ -803,7 +805,7 @@ ThemeData getThemeData({
     navigationBarTheme: NavigationBarThemeData(
       backgroundColor: palette.raised,
       surfaceTintColor: Colors.transparent,
-      indicatorColor: palette.accentSoft,
+      indicatorColor: palette.sunken,
       indicatorShape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(AppMetric.radiusChip),
       ),
@@ -820,7 +822,7 @@ ThemeData getThemeData({
     ),
     navigationRailTheme: NavigationRailThemeData(
       backgroundColor: palette.sunken,
-      indicatorColor: palette.accentSoft,
+      indicatorColor: palette.sunken,
       indicatorShape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(AppMetric.radiusChip),
       ),
@@ -887,11 +889,28 @@ ThemeData getThemeData({
     popupMenuTheme: PopupMenuThemeData(
       position: PopupMenuPosition.under,
       surfaceTintColor: Colors.transparent,
-      elevation: 0,
-      shadowColor: softShadow,
+      elevation: 8,
+      shadowColor: colorScheme.shadow.withValues(alpha: dark ? .34 : .13),
       color: palette.raised,
+      iconColor: palette.textSecondary,
+      iconSize: 18,
+      menuPadding: const EdgeInsets.symmetric(vertical: 5),
+      textStyle: TextStyle(
+        fontFamily: fontFamily,
+        fontSize: 14.5,
+        height: 1.3,
+        color: palette.textPrimary,
+      ),
+      labelTextStyle: WidgetStatePropertyAll(
+        TextStyle(
+          fontFamily: fontFamily,
+          fontSize: 14.5,
+          height: 1.3,
+          color: palette.textPrimary,
+        ),
+      ),
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(AppMetric.radiusCard),
+        borderRadius: BorderRadius.circular(14),
         side: BorderSide(color: palette.hairline),
       ),
     ),
@@ -920,6 +939,12 @@ ThemeData getThemeData({
         color: palette.textPrimary,
       ),
       backgroundColor: palette.raised,
+      contentTextStyle: TextStyle(
+        fontFamily: fontFamily,
+        fontSize: 14,
+        height: 1.55,
+        color: palette.textSecondary,
+      ),
       constraints: const BoxConstraints(minWidth: 280, maxWidth: 420),
     ),
     bottomSheetTheme: BottomSheetThemeData(

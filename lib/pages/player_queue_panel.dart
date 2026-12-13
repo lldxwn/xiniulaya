@@ -8,6 +8,7 @@ import '../common/widgets/app_scrollbar.dart';
 import '../models/xmly_models.dart';
 import '../services/app_log.dart';
 import '../services/app_runtime.dart';
+import '../services/player_service.dart';
 import 'playback_mode_control.dart';
 
 void _recordQueueError(
@@ -235,6 +236,241 @@ class _PlayerQueuePanelState extends State<PlayerQueuePanel> {
     });
   }
 
+  Widget _rowAction({
+    required IconData icon,
+    required String tooltip,
+    required VoidCallback? onTap,
+  }) {
+    AppLog.instance.trace(
+      "lib/pages/player_queue_panel.dart::_PlayerQueuePanelState._rowAction",
+    );
+    final palette = AppPalette.of(context);
+    return Tooltip(
+      message: tooltip,
+      child: Semantics(
+        button: true,
+        enabled: onTap != null,
+        label: tooltip,
+        child: InkResponse(
+          radius: 18,
+          onTap: onTap,
+          child: SizedBox(
+            width: 34,
+            height: 34,
+            child: Icon(
+              icon,
+              size: 18,
+              color: onTap == null
+                  ? palette.textFaint.withValues(alpha: .5)
+                  : palette.textFaint,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// One quiet line of chrome: count on the left, three 36dp icon actions on
+  /// the right, then the two album tools as text pills. The old version stacked
+  /// a header row, a Wrap of TextButtons and a third row of controls.
+  Widget _queueToolbar(PlayerService player, AppPalette palette) {
+    AppLog.instance.trace(
+      "lib/pages/player_queue_panel.dart::_PlayerQueuePanelState._queueToolbar",
+    );
+    Widget iconAction({
+      required IconData icon,
+      required String tooltip,
+      required VoidCallback? onTap,
+      bool destructive = false,
+    }) {
+      AppLog.instance.trace(
+        "lib/pages/player_queue_panel.dart::_PlayerQueuePanelState._queueToolbar.iconAction",
+      );
+      return Tooltip(
+        message: tooltip,
+        child: Semantics(
+          button: true,
+          enabled: onTap != null,
+          label: tooltip,
+          child: InkResponse(
+            radius: 20,
+            onTap: onTap,
+            child: SizedBox(
+              width: 38,
+              height: 38,
+              child: Icon(
+                icon,
+                size: 19,
+                color: onTap == null
+                    ? palette.textFaint.withValues(alpha: .6)
+                    : destructive
+                    ? palette.accent
+                    : palette.textSecondary,
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    Widget toolPill({
+      required IconData icon,
+      required String label,
+      required VoidCallback? onTap,
+      Key? key,
+    }) {
+      AppLog.instance.trace(
+        "lib/pages/player_queue_panel.dart::_PlayerQueuePanelState._queueToolbar.toolPill",
+      );
+      return Material(
+        key: key,
+        color: palette.sunken,
+        borderRadius: BorderRadius.circular(8),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(8),
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(10, 7, 11, 7),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  icon,
+                  size: 15,
+                  color: onTap == null
+                      ? palette.textFaint
+                      : palette.textSecondary,
+                ),
+                const SizedBox(width: 5),
+                Text(
+                  label,
+                  style: TextStyle(
+                    fontSize: 12,
+                    height: 1.2,
+                    fontWeight: FontWeight.w500,
+                    color: onTap == null
+                        ? palette.textFaint
+                        : palette.textSecondary,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 4, 10, 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      '${_tracks.length} 集 · ${player.queueSource == 'album' ? '专辑播放' : player.queueSourceLabel}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        height: 1.3,
+                        fontWeight: FontWeight.w500,
+                        color: palette.textSecondary,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                    if (player.queueSource == 'updates')
+                      Text(
+                        player.queueOrderLabel,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 11,
+                          height: 1.3,
+                          color: palette.textFaint,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              PlaybackModeButton(runtime: widget.runtime, size: 20),
+              iconAction(
+                icon: Icons.my_location_rounded,
+                tooltip: '回到当前播放',
+                onTap: player.current == null ? null : _showCurrent,
+              ),
+              iconAction(
+                icon: Icons.delete_outline_rounded,
+                tooltip: '清空播放列表',
+                destructive: true,
+                onTap: _busy || _tracks.isEmpty
+                    ? null
+                    : () {
+                        AppLog.instance.trace(
+                          "lib/pages/player_queue_panel.dart::_PlayerQueuePanelState._queueToolbar.closure#1",
+                        );
+                        setState(() {
+                          AppLog.instance.trace(
+                            "lib/pages/player_queue_panel.dart::_PlayerQueuePanelState._queueToolbar.closure#1.closure#1",
+                          );
+                          _confirmClear = true;
+                        });
+                      },
+              ),
+            ],
+          ),
+          if (_tracks.length > 1 || player.queueSource == 'album')
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  toolPill(
+                    key: const ValueKey('reversePlayerQueue'),
+                    icon: Icons.swap_vert_rounded,
+                    label: '倒序',
+                    onTap:
+                        _busy ||
+                            (_tracks.length < 2 &&
+                                player.queueSource != 'album')
+                        ? null
+                        : _reverse,
+                  ),
+                  if (player.queueSource == 'album' &&
+                      player.sourceAlbumId.isNotEmpty)
+                    toolPill(
+                      icon: Icons.refresh_rounded,
+                      label: '检查专辑更新',
+                      onTap: _busy
+                          ? null
+                          : () {
+                              AppLog.instance.trace(
+                                "lib/pages/player_queue_panel.dart::_PlayerQueuePanelState._queueToolbar.closure#2",
+                              );
+                              _run(() {
+                                AppLog.instance.trace(
+                                  "lib/pages/player_queue_panel.dart::_PlayerQueuePanelState._queueToolbar.closure#2.closure#1",
+                                );
+                                return player.refreshAlbumTail(
+                                  player.sourceAlbumId,
+                                );
+                              });
+                            },
+                    ),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     AppLog.instance.trace(
@@ -256,166 +492,86 @@ class _PlayerQueuePanelState extends State<PlayerQueuePanel> {
 
               final player = widget.runtime.player;
               final palette = AppPalette.of(context);
-              final headerStyle = TextStyle(
-                fontSize: 12,
-                height: 1.4,
-                color: palette.textSecondary,
-              );
               _tracks = player.queue;
               return Column(
                 children: [
-                  ConstrainedBox(
-                    constraints: BoxConstraints(
-                      maxHeight: math.max(
-                        0,
-                        constraints.maxHeight - _rowExtent - 4,
-                      ),
-                    ),
-                    child: SingleChildScrollView(
-                      primary: false,
-                      child: Column(
-                        children: [
-                          Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 4),
-                            child: Row(
-                              children: [
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      AdaptiveText(
-                                        '${_tracks.length} 集 · ${player.queueSource == 'album' ? '专辑播放' : player.queueSourceLabel}',
-                                        style: headerStyle,
-                                      ),
-                                      if (player.queueSource == 'updates') ...[
-                                        const SizedBox(height: 4),
-                                        AdaptiveText(
-                                          player.queueOrderLabel,
-                                          style: headerStyle,
-                                        ),
-                                      ],
-                                    ],
-                                  ),
-                                ),
-                                PlaybackModeButton(runtime: widget.runtime),
-                                IconButton(
-                                  tooltip: '回到当前播放',
-                                  onPressed: player.current == null
-                                      ? null
-                                      : _showCurrent,
-                                  icon: const Icon(
-                                    Icons.my_location_rounded,
-                                    size: 20,
-                                  ),
-                                ),
-                                TextButton(
-                                  onPressed: _busy || _tracks.isEmpty
-                                      ? null
-                                      : () {
-                                          AppLog.instance.trace(
-                                            "lib/pages/player_queue_panel.dart::_PlayerQueuePanelState.build.closure#1.closure#1.closure#1",
-                                          );
-
-                                          setState(() {
-                                            AppLog.instance.trace(
-                                              "lib/pages/player_queue_panel.dart::_PlayerQueuePanelState.build.closure#1.closure#1.closure#1.closure#1",
-                                            );
-                                            _confirmClear = true;
-                                          });
-                                        },
-                                  child: const Text('清空'),
-                                ),
-                              ],
-                            ),
-                          ),
-                          if (_confirmClear)
-                            Padding(
-                              padding: const EdgeInsets.symmetric(vertical: 8),
-                              child: Wrap(
-                                alignment: WrapAlignment.center,
-                                crossAxisAlignment: WrapCrossAlignment.center,
-                                spacing: 12,
-                                children: [
-                                  const Text('清空当前播放列表？'),
-                                  TextButton(
-                                    onPressed: () {
-                                      AppLog.instance.trace(
-                                        "lib/pages/player_queue_panel.dart::_PlayerQueuePanelState.build.closure#1.closure#1.closure#2",
-                                      );
-
-                                      setState(() {
-                                        AppLog.instance.trace(
-                                          "lib/pages/player_queue_panel.dart::_PlayerQueuePanelState.build.closure#1.closure#1.closure#2.closure#1",
-                                        );
-                                        _confirmClear = false;
-                                      });
-                                    },
-                                    child: const Text('保留列表'),
-                                  ),
-                                  TextButton(
-                                    onPressed: _busy ? null : _clear,
-                                    child: const Text('确认清空'),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 8),
-                            child: Wrap(
-                              spacing: 8,
-                              children: [
-                                TextButton.icon(
-                                  key: const ValueKey('reversePlayerQueue'),
-                                  onPressed:
-                                      _busy ||
-                                          (_tracks.length < 2 &&
-                                              player.queueSource != 'album')
-                                      ? null
-                                      : _reverse,
-                                  icon: const Icon(
-                                    Icons.swap_vert_rounded,
-                                    size: 20,
-                                  ),
-                                  label: const Text('倒序'),
-                                ),
-                                if (player.queueSource == 'album' &&
-                                    player.sourceAlbumId.isNotEmpty)
-                                  TextButton(
-                                    onPressed: _busy
-                                        ? null
-                                        : () {
-                                            AppLog.instance.trace(
-                                              "lib/pages/player_queue_panel.dart::_PlayerQueuePanelState.build.closure#1.closure#1.closure#3",
-                                            );
-                                            _run(() {
-                                              AppLog.instance.trace(
-                                                "lib/pages/player_queue_panel.dart::_PlayerQueuePanelState.build.closure#1.closure#1.closure#3.closure#1",
-                                              );
-                                              return player.refreshAlbumTail(
-                                                player.sourceAlbumId,
-                                              );
-                                            });
-                                          },
-                                    child: const Text('检查专辑更新'),
-                                  ),
-                              ],
-                            ),
-                          ),
-                          if (_error != null)
-                            Padding(
-                              padding: const EdgeInsets.all(8),
+                  _queueToolbar(player, palette),
+                  if (_confirmClear)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(14, 2, 14, 8),
+                      child: Container(
+                        padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
+                        decoration: BoxDecoration(
+                          color: palette.accentSoft,
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Row(
+                          children: [
+                            Expanded(
                               child: Text(
-                                _error!,
+                                '清空当前播放列表？',
                                 style: TextStyle(
-                                  color: Theme.of(context).colorScheme.error,
+                                  fontSize: 13,
+                                  height: 1.3,
+                                  color: palette.textPrimary,
                                 ),
                               ),
                             ),
-                        ],
+                            TextButton(
+                              onPressed: () {
+                                AppLog.instance.trace(
+                                  "lib/pages/player_queue_panel.dart::_PlayerQueuePanelState.build.closure#1.closure#1.closure#1",
+                                );
+                                setState(() {
+                                  AppLog.instance.trace(
+                                    "lib/pages/player_queue_panel.dart::_PlayerQueuePanelState.build.closure#1.closure#1.closure#1.closure#1",
+                                  );
+                                  _confirmClear = false;
+                                });
+                              },
+                              style: TextButton.styleFrom(
+                                minimumSize: const Size(0, 32),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                ),
+                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                foregroundColor: palette.textSecondary,
+                              ),
+                              child: const Text('取消'),
+                            ),
+                            TextButton(
+                              onPressed: _busy ? null : _clear,
+                              style: TextButton.styleFrom(
+                                minimumSize: const Size(0, 32),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                ),
+                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                foregroundColor: palette.accent,
+                                textStyle: const TextStyle(
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              child: const Text('清空'),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
-                  ),
+                  if (_error != null)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(18, 0, 18, 6),
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                          _error!,
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: Theme.of(context).colorScheme.error,
+                          ),
+                        ),
+                      ),
+                    ),
                   SizedBox(
                     height: 4,
                     child: _busy ? const LinearProgressIndicator() : null,
@@ -439,120 +595,180 @@ class _PlayerQueuePanelState extends State<PlayerQueuePanel> {
                               buildDefaultDragHandles: false,
                               onReorderItem: (from, to) {
                                 AppLog.instance.trace(
-                                  "lib/pages/player_queue_panel.dart::_PlayerQueuePanelState.build.closure#1.closure#1.closure#4",
+                                  "lib/pages/player_queue_panel.dart::_PlayerQueuePanelState.build.closure#1.closure#1.closure#2",
                                 );
 
                                 _run(() {
                                   AppLog.instance.trace(
-                                    "lib/pages/player_queue_panel.dart::_PlayerQueuePanelState.build.closure#1.closure#1.closure#4.closure#1",
+                                    "lib/pages/player_queue_panel.dart::_PlayerQueuePanelState.build.closure#1.closure#1.closure#2.closure#1",
                                   );
                                   return player.moveQueueItem(from, to);
                                 });
                               },
                               itemBuilder: (context, index) {
                                 AppLog.instance.trace(
-                                  "lib/pages/player_queue_panel.dart::_PlayerQueuePanelState.build.closure#1.closure#1.closure#5",
+                                  "lib/pages/player_queue_panel.dart::_PlayerQueuePanelState.build.closure#1.closure#1.closure#3",
                                 );
 
                                 final track = _tracks[index];
-                                return ListTile(
+                                final current = index == player.cursor;
+                                return Padding(
                                   key: ValueKey('queue:$index:${track.id}'),
-                                  selected: index == player.cursor,
-                                  shape: RoundedRectangleBorder(
-                                    borderRadius: BorderRadius.circular(
-                                      AppMetric.radiusRow,
-                                    ),
+                                  padding: const EdgeInsets.fromLTRB(
+                                    8,
+                                    1,
+                                    8,
+                                    1,
                                   ),
-                                  selectedTileColor: palette.sunken,
-                                  minTileHeight: _rowExtent,
-                                  contentPadding: const EdgeInsets.symmetric(
-                                    horizontal: 12,
-                                  ),
-                                  minVerticalPadding: 4,
-                                  minLeadingWidth: 48,
-                                  horizontalTitleGap: 8,
-                                  leading: ReorderableDragStartListener(
-                                    index: index,
-                                    enabled: !_busy,
-                                    child: Tooltip(
-                                      message: '拖动调整顺序',
+                                  child: Material(
+                                    color: current
+                                        ? palette.accentSoft
+                                        : Colors.transparent,
+                                    borderRadius: BorderRadius.circular(10),
+                                    child: InkWell(
+                                      borderRadius: BorderRadius.circular(10),
+                                      onTap: _busy
+                                          ? null
+                                          : () {
+                                              AppLog.instance.trace(
+                                                "lib/pages/player_queue_panel.dart::_PlayerQueuePanelState.build.closure#1.closure#1.closure#3.closure#1",
+                                              );
+                                              _run(() {
+                                                AppLog.instance.trace(
+                                                  "lib/pages/player_queue_panel.dart::_PlayerQueuePanelState.build.closure#1.closure#1.closure#3.closure#1.closure#1",
+                                                );
+                                                return player.playQueueItem(
+                                                  index,
+                                                );
+                                              });
+                                            },
                                       child: SizedBox(
-                                        width: 48,
-                                        height: 48,
-                                        child: Icon(
-                                          index == player.cursor
-                                              ? Icons.graphic_eq
-                                              : Icons.drag_handle,
+                                        height: _rowExtent,
+                                        child: Row(
+                                          children: [
+                                            ReorderableDragStartListener(
+                                              index: index,
+                                              enabled: !_busy,
+                                              child: Tooltip(
+                                                message: '拖动调整顺序',
+                                                child: SizedBox(
+                                                  width: 28,
+                                                  height: _rowExtent,
+                                                  child: Icon(
+                                                    Icons.drag_handle_rounded,
+                                                    size: 17,
+                                                    color: palette.textFaint,
+                                                  ),
+                                                ),
+                                              ),
+                                            ),
+                                            SizedBox(
+                                              width: 24,
+                                              child: current
+                                                  ? Icon(
+                                                      Icons.graphic_eq_rounded,
+                                                      size: 15,
+                                                      color: palette.accent,
+                                                    )
+                                                  : Text(
+                                                      '${index + 1}',
+                                                      textAlign:
+                                                          TextAlign.center,
+                                                      style: TextStyle(
+                                                        fontSize: 11,
+                                                        height: 1.2,
+                                                        color:
+                                                            palette.textFaint,
+                                                        fontFeatures: const [
+                                                          FontFeature.tabularFigures(),
+                                                        ],
+                                                      ),
+                                                    ),
+                                            ),
+                                            const SizedBox(width: 4),
+                                            Expanded(
+                                              child: Column(
+                                                mainAxisSize: MainAxisSize.min,
+                                                crossAxisAlignment:
+                                                    CrossAxisAlignment.start,
+                                                children: [
+                                                  AdaptiveText(
+                                                    track.title.isEmpty
+                                                        ? track.id
+                                                        : track.title,
+                                                    style: TextStyle(
+                                                      fontSize: 14.5,
+                                                      height: 1.3,
+                                                      fontWeight:
+                                                          FontWeight.w500,
+                                                      color: current
+                                                          ? palette.accent
+                                                          : palette.textPrimary,
+                                                    ),
+                                                  ),
+                                                  if (track.album.isNotEmpty)
+                                                    Padding(
+                                                      padding:
+                                                          const EdgeInsets.only(
+                                                            top: 2,
+                                                          ),
+                                                      child: AdaptiveText(
+                                                        track.album,
+                                                        style: TextStyle(
+                                                          fontSize: 11.5,
+                                                          height: 1.25,
+                                                          color:
+                                                              palette.textFaint,
+                                                        ),
+                                                      ),
+                                                    ),
+                                                ],
+                                              ),
+                                            ),
+                                            _rowAction(
+                                              icon: Icons.playlist_play_rounded,
+                                              tooltip: '下一集播放',
+                                              onTap: _busy || current
+                                                  ? null
+                                                  : () {
+                                                      AppLog.instance.trace(
+                                                        "lib/pages/player_queue_panel.dart::_PlayerQueuePanelState.build.closure#1.closure#1.closure#3.closure#2",
+                                                      );
+                                                      _run(() {
+                                                        AppLog.instance.trace(
+                                                          "lib/pages/player_queue_panel.dart::_PlayerQueuePanelState.build.closure#1.closure#1.closure#3.closure#2.closure#1",
+                                                        );
+                                                        return player.playNext(
+                                                          track,
+                                                        );
+                                                      });
+                                                    },
+                                            ),
+                                            _rowAction(
+                                              icon: Icons.close_rounded,
+                                              tooltip: '移出队列',
+                                              onTap: _busy
+                                                  ? null
+                                                  : () {
+                                                      AppLog.instance.trace(
+                                                        "lib/pages/player_queue_panel.dart::_PlayerQueuePanelState.build.closure#1.closure#1.closure#3.closure#3",
+                                                      );
+                                                      _run(() {
+                                                        AppLog.instance.trace(
+                                                          "lib/pages/player_queue_panel.dart::_PlayerQueuePanelState.build.closure#1.closure#1.closure#3.closure#3.closure#1",
+                                                        );
+                                                        return player
+                                                            .removeQueueItem(
+                                                              index,
+                                                            );
+                                                      });
+                                                    },
+                                            ),
+                                            const SizedBox(width: 4),
+                                          ],
                                         ),
                                       ),
                                     ),
-                                  ),
-                                  title: AdaptiveText(
-                                    track.title.isEmpty
-                                        ? track.id
-                                        : track.title,
-                                    style: AppType.listTitle(palette),
-                                  ),
-                                  subtitle: track.album.isEmpty
-                                      ? null
-                                      : AdaptiveText(
-                                          track.album,
-                                          style: AppType.listSubtitle(palette),
-                                        ),
-                                  onTap: _busy
-                                      ? null
-                                      : () {
-                                          AppLog.instance.trace(
-                                            "lib/pages/player_queue_panel.dart::_PlayerQueuePanelState.build.closure#1.closure#1.closure#5.closure#1",
-                                          );
-                                          _run(() {
-                                            AppLog.instance.trace(
-                                              "lib/pages/player_queue_panel.dart::_PlayerQueuePanelState.build.closure#1.closure#1.closure#5.closure#1.closure#1",
-                                            );
-                                            return player.playQueueItem(index);
-                                          });
-                                        },
-                                  trailing: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      IconButton(
-                                        tooltip: '下一集播放',
-                                        icon: const Icon(Icons.playlist_play),
-                                        onPressed:
-                                            _busy || index == player.cursor
-                                            ? null
-                                            : () {
-                                                AppLog.instance.trace(
-                                                  "lib/pages/player_queue_panel.dart::_PlayerQueuePanelState.build.closure#1.closure#1.closure#5.closure#2",
-                                                );
-                                                _run(() {
-                                                  AppLog.instance.trace(
-                                                    "lib/pages/player_queue_panel.dart::_PlayerQueuePanelState.build.closure#1.closure#1.closure#5.closure#2.closure#1",
-                                                  );
-                                                  return player.playNext(track);
-                                                });
-                                              },
-                                      ),
-                                      IconButton(
-                                        tooltip: '移出队列',
-                                        icon: const Icon(Icons.close),
-                                        onPressed: _busy
-                                            ? null
-                                            : () {
-                                                AppLog.instance.trace(
-                                                  "lib/pages/player_queue_panel.dart::_PlayerQueuePanelState.build.closure#1.closure#1.closure#5.closure#3",
-                                                );
-                                                _run(() {
-                                                  AppLog.instance.trace(
-                                                    "lib/pages/player_queue_panel.dart::_PlayerQueuePanelState.build.closure#1.closure#1.closure#5.closure#3.closure#1",
-                                                  );
-                                                  return player.removeQueueItem(
-                                                    index,
-                                                  );
-                                                });
-                                              },
-                                      ),
-                                    ],
                                   ),
                                 );
                               },

@@ -1,8 +1,13 @@
 import 'package:flutter/material.dart';
 
+import '../common/theme.dart';
 import '../services/app_log.dart';
 
 /// The same account-owned actions remain visible on album detail surfaces.
+///
+/// Two buttons, one weight: a quiet 订阅 on the left and a full-width ink
+/// 开始播放 on the right. The previous version used #FF414A for both the label
+/// and the fill, which fought the cover art and read as an error state.
 class AlbumActionBar extends StatelessWidget {
   const AlbumActionBar({
     required this.subscribed,
@@ -26,10 +31,16 @@ class AlbumActionBar extends StatelessWidget {
     AppLog.instance.trace(
       "lib/pages/album_action_bar.dart::AlbumActionBar.build",
     );
-    const red = Color(0xffff414a);
-    return Material(
-      color: Theme.of(context).colorScheme.surface,
-      elevation: 8,
+    final palette = AppPalette.of(context);
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final ink = dark ? palette.textPrimary : const Color(0xFF14161A);
+    final onInk = dark ? const Color(0xFF14161A) : Colors.white;
+    final done = subscribed == true;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: palette.raised,
+        border: Border(top: BorderSide(color: palette.hairline)),
+      ),
       child: SafeArea(
         top: false,
         child: Center(
@@ -46,80 +57,96 @@ class AlbumActionBar extends StatelessWidget {
                       padding: const EdgeInsets.only(bottom: 6),
                       child: Text(
                         subscriptionError!,
-                        style: TextStyle(
-                          color: Theme.of(context).colorScheme.error,
-                        ),
+                        style: TextStyle(fontSize: 12, color: palette.accent),
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                       ),
                     ),
                   Row(
                     children: [
-                      Flexible(
-                        flex: 2,
-                        child: TextButton(
-                          onPressed: subscriptionBusy ? null : onSubscribe,
-                          style: TextButton.styleFrom(
-                            backgroundColor: Theme.of(context)
-                                .colorScheme
-                                .surfaceContainerLow,
-                            foregroundColor: subscribed == true
-                                ? Colors.grey
-                                : red,
-                            minimumSize: const Size(112, 48),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(10),
+                      SizedBox(
+                        width: 104,
+                        child: Material(
+                          color: done ? palette.sunken : palette.accentSoft,
+                          borderRadius: BorderRadius.circular(11),
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(11),
+                            onTap: subscriptionBusy ? null : onSubscribe,
+                            child: SizedBox(
+                              height: 46,
+                              child: Center(
+                                child: subscriptionBusy
+                                    ? SizedBox(
+                                        width: 18,
+                                        height: 18,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                          color: palette.accent,
+                                        ),
+                                      )
+                                    : Text(
+                                        done ? '已订阅' : '订阅',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 14,
+                                          height: 1.2,
+                                          fontWeight: FontWeight.w600,
+                                          color: done
+                                              ? palette.textFaint
+                                              : palette.accent,
+                                        ),
+                                      ),
+                              ),
                             ),
                           ),
-                          child: subscriptionBusy
-                              ? const SizedBox(
-                                  width: 20,
-                                  height: 20,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                  ),
-                                )
-                              : Text(
-                                  subscribed == true
-                                      ? '✓ 已订阅'
-                                      : subscribed == false
-                                      ? '+ 订阅'
-                                      : '订阅',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
                         ),
                       ),
-                      const SizedBox(width: 12),
+                      const SizedBox(width: 10),
                       Expanded(
-                        flex: 5,
-                        child: FilledButton.icon(
-                          onPressed: playBusy ? null : onPlay,
-                          style: FilledButton.styleFrom(
-                            backgroundColor: red,
-                            foregroundColor: Colors.white,
-                            minimumSize: const Size(0, 48),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(10),
-                            ),
-                          ),
-                          icon: playBusy
-                              ? const SizedBox(
-                                  width: 18,
-                                  height: 18,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                    color: Colors.white,
+                        child: Material(
+                          color: ink,
+                          borderRadius: BorderRadius.circular(11),
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(11),
+                            onTap: playBusy ? null : onPlay,
+                            child: SizedBox(
+                              height: 46,
+                              child: Row(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  if (playBusy)
+                                    SizedBox(
+                                      width: 17,
+                                      height: 17,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                        color: onInk,
+                                      ),
+                                    )
+                                  else
+                                    Icon(
+                                      Icons.play_arrow_rounded,
+                                      size: 21,
+                                      color: onInk,
+                                    ),
+                                  const SizedBox(width: 6),
+                                  Flexible(
+                                    child: Text(
+                                      playLabel,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 14.5,
+                                        height: 1.2,
+                                        fontWeight: FontWeight.w600,
+                                        color: onInk,
+                                      ),
+                                    ),
                                   ),
-                                )
-                              : const Icon(
-                                  Icons.play_circle_fill_rounded,
-                                  size: 21,
-                                ),
-                          label: Text(
-                            playLabel,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
+                                ],
+                              ),
+                            ),
                           ),
                         ),
                       ),

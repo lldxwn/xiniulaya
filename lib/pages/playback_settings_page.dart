@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 
 import '../api/xmly_client.dart';
 import '../api/xmly_experience.dart';
+import '../common/theme.dart';
+import '../common/widgets/app_controls.dart';
 import '../common/widgets/app_top_bar.dart';
 import '../common/widgets/local_panel.dart';
 import '../models/xmly_models.dart';
@@ -188,18 +190,13 @@ Future<void> showQuickPlaybackSettings(
             children: [
               if (albumId != null)
                 Padding(
-                  padding: const EdgeInsets.all(12),
-                  child: SegmentedButton<bool>(
-                    showSelectedIcon: false,
-                    expandedInsets: EdgeInsets.zero,
-                    segments: const [
-                      ButtonSegment(value: false, label: Text('此专辑')),
-                      ButtonSegment(value: true, label: Text('全局')),
-                    ],
-                    selected: {global},
-                    onSelectionChanged: saving
+                  padding: const EdgeInsets.fromLTRB(18, 12, 18, 4),
+                  child: AppSegmentedControl<bool>(
+                    options: const [(false, '此专辑'), (true, '全局')],
+                    selected: global,
+                    onChanged: saving
                         ? null
-                        : (values) {
+                        : (value) {
                             AppLog.instance.trace(
                               "lib/pages/playback_settings_page.dart::showQuickPlaybackSettings.closure#1.closure#1.closure#1",
                             );
@@ -207,7 +204,7 @@ Future<void> showQuickPlaybackSettings(
                               AppLog.instance.trace(
                                 "lib/pages/playback_settings_page.dart::showQuickPlaybackSettings.closure#1.closure#1.closure#1.closure#1",
                               );
-                              global = values.single;
+                              global = value;
                             });
                           },
                   ),
@@ -660,18 +657,35 @@ class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
     AppLog.instance.trace(
       "lib/pages/playback_settings_page.dart::_PlaybackSettingsPageState._inherit",
     );
+    final palette = AppPalette.of(context);
     return widget.albumId != null && _album.containsKey(key)
-        ? TextButton(
-            key: ValueKey('inherit:$key'),
-            onPressed: _busy
-                ? null
-                : () {
-                    AppLog.instance.trace(
-                      "lib/pages/playback_settings_page.dart::_PlaybackSettingsPageState._inherit.closure#1",
-                    );
-                    _save(key, null);
-                  },
-            child: const Text('恢复继承全局'),
+        ? Padding(
+            padding: const EdgeInsets.fromLTRB(10, 0, 10, 6),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton(
+                key: ValueKey('inherit:$key'),
+                onPressed: _busy
+                    ? null
+                    : () {
+                        AppLog.instance.trace(
+                          "lib/pages/playback_settings_page.dart::_PlaybackSettingsPageState._inherit.closure#1",
+                        );
+                        _save(key, null);
+                      },
+                style: TextButton.styleFrom(
+                  foregroundColor: palette.accent,
+                  minimumSize: const Size(0, 34),
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  textStyle: const TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+                child: const Text('恢复继承全局'),
+              ),
+            ),
           )
         : const SizedBox.shrink();
   }
@@ -684,46 +698,10 @@ class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
     AppLog.instance.trace(
       "lib/pages/playback_settings_page.dart::_PlaybackSettingsPageState._section",
     );
-    return widget.quick && expandable
-        ? Padding(
-            padding: const EdgeInsets.only(bottom: 20),
-            child: Card(
-              margin: EdgeInsets.zero,
-              child: ExpansionTile(title: Text(title), children: children),
-            ),
-          )
-        : _sectionBody(title, children);
-  }
-
-  Widget _sectionBody(String title, List<Widget> children) {
-    AppLog.instance.trace(
-      "lib/pages/playback_settings_page.dart::_PlaybackSettingsPageState._sectionBody",
-    );
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 20),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(8, 4, 8, 12),
-            child: Text(
-              title,
-              style: Theme.of(context).textTheme.titleSmall
-                  ?.copyWith(color: Theme.of(context).colorScheme.primary),
-            ),
-          ),
-          Card(
-            margin: EdgeInsets.zero,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 8),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: children,
-              ),
-            ),
-          ),
-        ],
-      ),
+    return AppGroup(
+      title: title,
+      children: children,
+      padding: const EdgeInsets.only(bottom: 18),
     );
   }
 
@@ -740,36 +718,76 @@ class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
       "lib/pages/playback_settings_page.dart::_PlaybackSettingsPageState._slider",
     );
 
+    final palette = AppPalette.of(context);
     final current = _drafts[key] ?? value;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(14, 12, 14, 0),
+          child: Row(
             children: [
               Expanded(
                 child: Text(
                   title,
-                  style: Theme.of(context).textTheme.titleMedium,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 14.5,
+                    height: 1.3,
+                    fontWeight: FontWeight.w500,
+                    color: palette.textPrimary,
+                  ),
                 ),
               ),
               const SizedBox(width: 12),
               Text(
                 label(current),
-                style: Theme.of(context).textTheme.titleMedium
-                    ?.copyWith(color: Theme.of(context).colorScheme.primary),
+                style: TextStyle(
+                  fontSize: 14,
+                  height: 1.2,
+                  fontWeight: FontWeight.w600,
+                  color: palette.accent,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
               ),
             ],
           ),
-          const SizedBox(height: 4),
-          Text(
-            _source(key),
-            style: Theme.of(context).textTheme.bodySmall?.copyWith(
-              color: Theme.of(context).colorScheme.onSurfaceVariant,
-            ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(14, 2, 14, 0),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  _source(key),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    height: 1.3,
+                    color: palette.textFaint,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ),
+            ],
           ),
-          Slider(
+        ),
+        SliderTheme(
+          data: SliderTheme.of(context).copyWith(
+            trackHeight: 3,
+            activeTrackColor: palette.accent,
+            inactiveTrackColor: palette.hairlineStrong,
+            thumbColor: palette.raised,
+            overlayColor: palette.accent.withValues(alpha: .08),
+            thumbShape: const RoundSliderThumbShape(
+              enabledThumbRadius: 8,
+              elevation: 1,
+            ),
+            overlayShape: const RoundSliderOverlayShape(overlayRadius: 18),
+          ),
+          child: Slider(
             key: ValueKey(key),
             value: current.clamp(min, max).toDouble(),
             min: min,
@@ -807,189 +825,70 @@ class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
                       });
                   },
           ),
-          if (key == 'speed')
-            Wrap(
-              spacing: 8,
-              runSpacing: 4,
-              children: [
-                for (final speed in [0.75, 1.0, 1.25, 1.5, 2.0])
-                  ChoiceChip(
-                    showCheckmark: false,
-                    label: Text('${speed}×'),
-                    selected: current == speed,
-                    onSelected: _busy
-                        ? null
-                        : (_) {
-                            AppLog.instance.trace(
-                              "lib/pages/playback_settings_page.dart::_PlaybackSettingsPageState._slider.closure#3",
-                            );
-                            _save(key, speed);
-                          },
-                  ),
+        ),
+        if (key == 'speed')
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 0, 14, 4),
+            child: AppChoiceChips(
+              labels: [
+                for (final speed in [0.75, 1.0, 1.25, 1.5, 2.0]) '${speed}×',
               ],
+              selected: const [0.75, 1.0, 1.25, 1.5, 2.0].indexOf(current),
+              onSelected: _busy
+                  ? null
+                  : (index) {
+                      AppLog.instance.trace(
+                        "lib/pages/playback_settings_page.dart::_PlaybackSettingsPageState._slider.closure#3",
+                      );
+                      _save(key, const [0.75, 1.0, 1.25, 1.5, 2.0][index]);
+                    },
             ),
-          _inherit(key),
-        ],
-      ),
+          ),
+        Padding(
+          padding: const EdgeInsets.only(bottom: 2),
+          child: _inherit(key),
+        ),
+      ],
     );
-  }
-
-  Future<void> _saveSeconds(
-    String key,
-    String title,
-    String text,
-    int min,
-    int max,
-  ) async {
-    AppLog.instance.trace(
-      "lib/pages/playback_settings_page.dart::_PlaybackSettingsPageState._saveSeconds",
-    );
-
-    final parsed = int.tryParse(text);
-    if (parsed == null || parsed < min || parsed > max) {
-      setState(() {
-        AppLog.instance.trace(
-          "lib/pages/playback_settings_page.dart::_PlaybackSettingsPageState._saveSeconds.closure#1",
-        );
-        _error = '$title请输入 $min–$max 秒';
-      });
-      return;
-    }
-    await _save(key, parsed);
   }
 
   Widget _number(String key, String title, int value, int min, int max) {
     AppLog.instance.trace(
       "lib/pages/playback_settings_page.dart::_PlaybackSettingsPageState._number",
     );
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(title, style: Theme.of(context).textTheme.titleMedium),
-          const SizedBox(height: 4),
-          Text(
-            '${_source(key)} · $min–$max 秒',
-            style: Theme.of(context).textTheme.bodySmall,
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        AppSecondsStepper(
+          title: title,
+          caption: _source(key),
+          value: (int.tryParse(_integerDrafts[key] ?? '') ?? value).clamp(
+            min,
+            max,
           ),
-          const SizedBox(height: 8),
-          Row(
-            children: [
-              IconButton(
-                tooltip: '$title减少 1 秒',
-                icon: const Icon(Icons.remove_rounded),
-                onPressed: _busy || value <= min
-                    ? null
-                    : () {
-                        AppLog.instance.trace(
-                          "lib/pages/playback_settings_page.dart::_PlaybackSettingsPageState._number.closure#1",
-                        );
-                        _save(key, value - 1);
-                      },
-              ),
-              Expanded(
-                child: TextFormField(
-                  key: ValueKey('$key:$value:$_busy:$_integerDraftRevision'),
-                  initialValue: _integerDrafts[key] ?? '$value',
-                  enabled: !_busy,
-                  textAlign: TextAlign.center,
-                  keyboardType: TextInputType.number,
-                  textInputAction: TextInputAction.done,
-                  decoration: InputDecoration(
-                    labelText: title,
-                    suffixText: '秒',
-                    suffixIcon: IconButton(
-                      key: ValueKey('saveSeconds:$key'),
-                      tooltip: '保存$title',
-                      onPressed: _busy
-                          ? null
-                          : () {
-                              AppLog.instance.trace(
-                                "lib/pages/playback_settings_page.dart::_PlaybackSettingsPageState._number.closure#2",
-                              );
-
-                              _saveSeconds(
-                                key,
-                                title,
-                                _integerDrafts[key] ?? '$value',
-                                min,
-                                max,
-                              );
-                            },
-                      icon: const Icon(Icons.check_rounded),
-                    ),
-                    contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 12,
-                    ),
-                  ),
-                  onChanged: (text) {
-                    AppLog.instance.trace(
-                      "lib/pages/playback_settings_page.dart::_PlaybackSettingsPageState._number.closure#3",
-                    );
-                    setState(() {
-                      AppLog.instance.trace(
-                        'lib/pages/playback_settings_page.dart::_PlaybackSettingsPageState._number.closure#3.closure#1',
-                      );
-                      _integerDrafts[key] = text;
-                    });
-                  },
-                  onFieldSubmitted: (text) {
-                    AppLog.instance.trace(
-                      "lib/pages/playback_settings_page.dart::_PlaybackSettingsPageState._number.closure#4",
-                    );
-                    _saveSeconds(key, title, text, min, max);
-                  },
-                ),
-              ),
-              IconButton(
-                tooltip: '$title增加 1 秒',
-                icon: const Icon(Icons.add_rounded),
-                onPressed: _busy || value >= max
-                    ? null
-                    : () {
-                        AppLog.instance.trace(
-                          "lib/pages/playback_settings_page.dart::_PlaybackSettingsPageState._number.closure#5",
-                        );
-                        _save(key, value + 1);
-                      },
-              ),
-            ],
-          ),
-          if (key == 'skipIntroSeconds' || key == 'skipOutroSeconds')
-            Wrap(
-              spacing: 6,
-              runSpacing: 4,
-              children: [
-                for (final seconds in const [0, 15, 30, 60, 90, 120])
-                  ChoiceChip(
-                    showCheckmark: false,
-                    label: Text(seconds == 0 ? '不跳过' : '$seconds 秒'),
-                    selected:
-                        (int.tryParse(_integerDrafts[key] ?? '') ?? value) ==
-                        seconds,
-                    onSelected: _busy
-                        ? null
-                        : (_) {
-                            AppLog.instance.trace(
-                              'lib/pages/playback_settings_page.dart::_PlaybackSettingsPageState._number.closure#6',
-                            );
-                            setState(() {
-                              AppLog.instance.trace(
-                                'lib/pages/playback_settings_page.dart::_PlaybackSettingsPageState._number.closure#6.closure#1',
-                              );
-                              _integerDrafts[key] = '$seconds';
-                              _integerDraftRevision++;
-                            });
-                          },
-                    visualDensity: VisualDensity.compact,
-                  ),
-              ],
-            ),
-          _inherit(key),
-        ],
-      ),
+          min: min,
+          max: max,
+          enabled: !_busy,
+          focusKey: ValueKey('$key:${_integerDraftRevision}'),
+          onChanged: (seconds) {
+            AppLog.instance.trace(
+              "lib/pages/playback_settings_page.dart::_PlaybackSettingsPageState._number.closure#1",
+            );
+            setState(() {
+              AppLog.instance.trace(
+                "lib/pages/playback_settings_page.dart::_PlaybackSettingsPageState._number.closure#1.closure#1",
+              );
+              _integerDrafts[key] = '$seconds';
+              _integerDraftRevision++;
+            });
+            _save(key, seconds);
+          },
+        ),
+        Padding(
+          padding: const EdgeInsets.only(bottom: 2),
+          child: _inherit(key),
+        ),
+      ],
     );
   }
 
@@ -1002,8 +901,25 @@ class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
       children: [
         SwitchListTile(
           key: ValueKey(key),
-          title: Text(title),
-          subtitle: Text(_source(key)),
+          contentPadding: const EdgeInsets.fromLTRB(14, 2, 12, 2),
+          dense: true,
+          title: Text(
+            title,
+            style: TextStyle(
+              fontSize: 14.5,
+              height: 1.3,
+              fontWeight: FontWeight.w500,
+              color: AppPalette.of(context).textPrimary,
+            ),
+          ),
+          subtitle: Text(
+            _source(key),
+            style: TextStyle(
+              fontSize: 11.5,
+              height: 1.3,
+              color: AppPalette.of(context).textFaint,
+            ),
+          ),
           value: value,
           onChanged: _busy
               ? null
@@ -1014,7 +930,7 @@ class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
                   _save(key, value);
                 },
         ),
-        Padding(padding: const EdgeInsets.only(left: 16), child: _inherit(key)),
+        _inherit(key),
       ],
     );
   }
@@ -1240,17 +1156,24 @@ class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 720),
               child: ListView(
-                padding: EdgeInsets.all(
-                  MediaQuery.sizeOf(context).width < 320 ? 8 : 16,
+                padding: EdgeInsets.fromLTRB(
+                  MediaQuery.sizeOf(context).width < 320 ? 10 : 18,
+                  8,
+                  MediaQuery.sizeOf(context).width < 320 ? 10 : 18,
+                  24,
                 ),
                 children: [
                   Padding(
-                  padding: const EdgeInsets.fromLTRB(0, 0, 0, 20),
-                  child: Text(
+                    padding: const EdgeInsets.fromLTRB(6, 0, 6, 16),
+                    child: Text(
                       widget.albumId == null
                           ? '对所有专辑生效；专辑可单独设置。'
                           : '${widget.albumTitle?.isNotEmpty == true ? widget.albumTitle : '当前专辑'} · 未单独设置的项目继承全局',
-                      style: Theme.of(context).textTheme.bodyMedium,
+                      style: TextStyle(
+                        fontSize: 12,
+                        height: 1.5,
+                        color: AppPalette.of(context).textFaint,
+                      ),
                     ),
                   ),
                   if (_busy) const LinearProgressIndicator(),
