@@ -12,12 +12,22 @@ class PlaybackVolumeControl extends StatefulWidget {
     required this.runtime,
     this.vertical = false,
     this.size = 64,
+    this.toolMode = false,
+    this.width,
+    this.height,
     super.key,
   });
 
   final AppRuntime runtime;
   final bool vertical;
   final double size;
+
+  /// Value-first tile for the player's tool grid.
+  final bool toolMode;
+
+  /// Exact grid cell; defaults to the square [size].
+  final double? width;
+  final double? height;
 
   @override
   State<PlaybackVolumeControl> createState() {
@@ -305,13 +315,27 @@ class _PlaybackVolumeControlState extends State<PlaybackVolumeControl> {
                   : Icons.volume_up_rounded,
               size: widget.vertical ? null : 20,
             );
-            if (widget.vertical) {
+            if (widget.vertical || widget.toolMode) {
               return PlaybackActionButton(
                 size: widget.size,
+                width: widget.width,
+                height: widget.height,
                 tooltip: '调整主音量或静音（所有专辑）',
                 onPressed: onPressed,
-                icon: icon,
-                label: _label(current),
+                icon: widget.toolMode
+                    ? Text(
+                        _label(current),
+                        maxLines: 1,
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          height: 1.1,
+                          fontWeight: FontWeight.w600,
+                          letterSpacing: -.2,
+                          color: theme.colorScheme.onSurface,
+                        ),
+                      )
+                    : icon,
+                label: widget.toolMode ? '音量' : _label(current),
               );
             }
             return Tooltip(

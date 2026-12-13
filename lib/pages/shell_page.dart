@@ -3,14 +3,13 @@
 // d9e9626f1a3f89cd9ca85e18f61aaba02634e12a (GNU GPL v3).
 // Source: https://github.com/bggRGjQaUbCoE/PiliPlus
 import 'dart:async';
-import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 
 import '../common/theme.dart';
 import '../common/widgets/app_header.dart' show usesWindowHeader;
+import '../common/widgets/app_glass_dock.dart';
 import '../common/widgets/app_top_bar.dart';
-import '../common/widgets/logged_network_image.dart';
 import 'player_panel.dart';
 import '../services/app_runtime.dart';
 import '../services/app_log.dart';
@@ -53,6 +52,8 @@ class _ShellPageState extends State<ShellPage> {
   int _dockOrigin = 0;
   bool _preparingDownload = false;
   bool _openingPlayer = false;
+  bool _scrolling = false;
+  Timer? _scrollIdle;
   late final UpdateService _updates;
 
   @override
@@ -76,6 +77,7 @@ class _ShellPageState extends State<ShellPage> {
   void dispose() {
     AppLog.instance.trace("lib/pages/shell_page.dart::_ShellPageState.dispose");
 
+    _scrollIdle?.cancel();
     _updates.dispose();
     super.dispose();
   }
@@ -202,6 +204,21 @@ class _ShellPageState extends State<ShellPage> {
     (label: '设置', icon: Icons.settings_outlined, selected: Icons.settings),
   ];
   final _playerReturnTarget = GlobalKey(debugLabel: 'shellPlayerReturnTarget');
+
+  /// Scroll state feeds the dock glass: white rises by 10 % while a list is
+  /// moving and settles back 400 ms after the finger stops.
+  void _reportScrolling(bool value) {
+    AppLog.instance.trace(
+      "lib/pages/shell_page.dart::_ShellPageState._reportScrolling",
+    );
+    if (_scrolling == value) return;
+    setState(() {
+      AppLog.instance.trace(
+        "lib/pages/shell_page.dart::_ShellPageState._reportScrolling.closure#1",
+      );
+      _scrolling = value;
+    });
+  }
 
   void _select(int index) {
     AppLog.instance.trace("lib/pages/shell_page.dart::_ShellPageState._select");
@@ -423,6 +440,7 @@ class _ShellPageState extends State<ShellPage> {
                           ),
                           child: _ShellPageStack(
                             index: _selectedIndex,
+                            onScrolling: _reportScrolling,
                             children: [
                                             _CompactNavigationPage(
                               child: HomePage(
@@ -465,14 +483,32 @@ class _ShellPageState extends State<ShellPage> {
                     AppLog.instance.trace(
                       "lib/pages/shell_page.dart::_ShellPageState.build.closure#1.closure#5",
                     );
-                    return _DiscoveryDock(
-                      selectedIndex: _dockOrigin == 1 ? 2 : 0,
-                      track: widget.runtime.player.current,
-                      playing: widget.runtime.player.playing,
-                      onDiscover: _openDiscoverTab,
-                      onBookshelf: _openBookshelfTab,
-                      returnTarget: _playerReturnTarget,
+                    final player = widget.runtime.player;
+                    final duration = player.duration;
+                    return AppGlassDock(
+                      leading: AppDockDestination(
+                        label: '发现',
+                        icon: Icons.explore_outlined,
+                        selectedIcon: Icons.explore_rounded,
+                        selected: _dockOrigin == 0,
+                        onTap: _openDiscoverTab,
+                      ),
+                      trailing: AppDockDestination(
+                        label: '书架',
+                        icon: Icons.library_music_outlined,
+                        selectedIcon: Icons.library_music_rounded,
+                        selected: _dockOrigin == 1,
+                        onTap: _openBookshelfTab,
+                      ),
                       onPlayer: _openPlayer,
+                      playerKey: _playerReturnTarget,
+                      trackTitle: player.current?.title,
+                      coverUrl: player.current?.coverUrl?.toString(),
+                      playing: player.playing,
+                      progress: duration > 0
+                          ? (player.position / duration).clamp(0.0, 1.0)
+                          : null,
+                      scrolling: _scrolling,
                     );
                   },
                 ),
@@ -510,215 +546,17 @@ class _CompactNavigationPage extends StatelessWidget {
   }
 }
 
-class _DiscoveryDock extends StatelessWidget {
-  const _DiscoveryDock({
-    required this.selectedIndex,
-    required this.track,
-    required this.playing,
-    required this.returnTarget,
-    required this.onDiscover,
-    required this.onBookshelf,
-    required this.onPlayer,
-  });
-
-  final int selectedIndex;
-  final Track? track;
-  final bool playing;
-  final GlobalKey returnTarget;
-  final VoidCallback onDiscover, onBookshelf, onPlayer;
-
-  @override
-  Widget build(BuildContext context) {
-    AppLog.instance.trace("lib/pages/shell_page.dart::_DiscoveryDock.build");
-
-    final theme = Theme.of(context);
-    final palette = AppPalette.of(context);
-    final reduceEffects =
-        MediaQuery.disableAnimationsOf(context) ||
-        MediaQuery.sizeOf(context).width < 360;
-    final dock = Container(
-      height: 72,
-      padding: const EdgeInsets.symmetric(horizontal: 10),
-      decoration: BoxDecoration(
-        color: reduceEffects
-            ? palette.raised
-            : palette.raised.withValues(alpha: .88),
-        borderRadius: BorderRadius.circular(AppMetric.radiusDock),
-        boxShadow: [
-          BoxShadow(
-            color: theme.colorScheme.shadow.withValues(alpha: .06),
-            blurRadius: 18,
-            offset: const Offset(0, 4),
-          ),
-        ],
-      ),
-      child: Row(
-        children: [
-          Expanded(
-            child: _DockTab(
-              label: '发现',
-              icon: Icons.explore_outlined,
-              selected: selectedIndex == 0,
-              onTap: onDiscover,
-            ),
-          ),
-          Expanded(
-            child: Semantics(
-              button: true,
-              label: track == null ? '打开播放器，尚未选择声音' : '打开播放器，${track!.title}',
-              child: Material(
-                color: Colors.transparent,
-                child: InkWell(
-                  key: returnTarget,
-                  borderRadius: BorderRadius.circular(20),
-                  onTap: onPlayer,
-                  child: Center(
-                    child: SizedBox.square(
-                      dimension: 48,
-                      child: Stack(
-                        fit: StackFit.expand,
-                        children: [
-                          ClipRRect(
-                            borderRadius: BorderRadius.circular(
-                              AppMetric.radiusCover,
-                            ),
-                            child: track?.coverUrl == null
-                                ? ColoredBox(
-                                    color: palette.sunken,
-                                    child: Icon(
-                                      Icons.graphic_eq_rounded,
-                                      color: palette.textFaint,
-                                    ),
-                                  )
-                                : Image(
-                                    image: LoggedNetworkImage(
-                                      track!.coverUrl.toString(),
-                                    ),
-                                    fit: BoxFit.cover,
-                                    errorBuilder: (_, _, _) {
-                                      AppLog.instance.trace(
-                                        "lib/pages/shell_page.dart::_DiscoveryDock.build.closure#1",
-                                      );
-                                      return ColoredBox(
-                                        color: palette.sunken,
-                                        child: Icon(
-                                          Icons.graphic_eq_rounded,
-                                          color: palette.textFaint,
-                                        ),
-                                      );
-                                    },
-                                  ),
-                          ),
-                          Align(
-                            alignment: Alignment.bottomRight,
-                            child: DecoratedBox(
-                              decoration: BoxDecoration(
-                                color: palette.accent,
-                                shape: BoxShape.circle,
-                                border: Border.all(
-                                  color: palette.raised,
-                                  width: 2,
-                                ),
-                              ),
-                              child: Padding(
-                                padding: const EdgeInsets.all(3),
-                                child: Icon(
-                                  playing ? Icons.equalizer : Icons.play_arrow,
-                                  size: 13,
-                                  color: palette.onAccent,
-                                ),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
-          Expanded(
-            child: _DockTab(
-              label: '书架',
-              icon: Icons.library_music_outlined,
-              selected: selectedIndex == 2,
-              onTap: onBookshelf,
-            ),
-          ),
-        ],
-      ),
-    );
-    final content = reduceEffects
-        ? dock
-        : ClipRRect(
-            borderRadius: BorderRadius.circular(AppMetric.radiusDock),
-            child: BackdropFilter(
-              filter: ui.ImageFilter.blur(sigmaX: 14, sigmaY: 14),
-              child: dock,
-            ),
-          );
-    return SafeArea(
-      top: false,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 6, 16, 8),
-        child: content,
-      ),
-    );
-  }
-}
-
-class _DockTab extends StatelessWidget {
-  const _DockTab({
-    required this.label,
-    required this.icon,
-    required this.selected,
-    required this.onTap,
-  });
-
-  final String label;
-  final IconData icon;
-  final bool selected;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    AppLog.instance.trace("lib/pages/shell_page.dart::_DockTab.build");
-
-    final palette = AppPalette.of(context);
-    return Semantics(
-      button: true,
-      selected: selected,
-      label: label,
-      child: InkWell(
-        borderRadius: BorderRadius.circular(20),
-        onTap: onTap,
-        child: SizedBox(
-          height: 64,
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(
-                icon,
-                size: 22,
-                color: selected ? palette.accent : palette.textSecondary,
-              ),
-              const SizedBox(height: 3),
-              Text(label, style: AppType.dockLabel(palette, selected: selected)),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
 /// Cross-fades destinations without replacing their state or scroll positions.
 class _ShellPageStack extends StatefulWidget {
-  const _ShellPageStack({required this.index, required this.children});
+  const _ShellPageStack({
+    required this.index,
+    required this.children,
+    this.onScrolling,
+  });
 
   final int index;
   final List<Widget> children;
+  final ValueChanged<bool>? onScrolling;
 
   @override
   State<_ShellPageStack> createState() {
@@ -732,6 +570,38 @@ class _ShellPageStack extends StatefulWidget {
 class _ShellPageStackState extends State<_ShellPageStack> {
   final _leaving = <int>{};
   bool _disableAnimations = false;
+  Timer? _scrollIdle;
+
+  @override
+  void dispose() {
+    AppLog.instance.trace(
+      "lib/pages/shell_page.dart::_ShellPageStackState.dispose",
+    );
+    _scrollIdle?.cancel();
+    super.dispose();
+  }
+
+  bool _onScroll(ScrollNotification notification) {
+    AppLog.instance.trace(
+      "lib/pages/shell_page.dart::_ShellPageStackState._onScroll",
+    );
+    // Vertical lists nested in the horizontal pager still count: depth is not
+    // a reliable filter once a PageView is an ancestor.
+    if (notification.metrics.axis != Axis.vertical) return false;
+    if (notification is ScrollEndNotification) {
+      _scrollIdle?.cancel();
+      _scrollIdle = Timer(const Duration(milliseconds: 400), () {
+        AppLog.instance.trace(
+          "lib/pages/shell_page.dart::_ShellPageStackState._onScroll.closure#1",
+        );
+        if (mounted) widget.onScrolling?.call(false);
+      });
+      return false;
+    }
+    _scrollIdle?.cancel();
+    widget.onScrolling?.call(true);
+    return false;
+  }
 
   @override
   void didChangeDependencies() {
@@ -779,7 +649,9 @@ class _ShellPageStackState extends State<_ShellPageStack> {
     AppLog.instance.trace(
       "lib/pages/shell_page.dart::_ShellPageStackState.build",
     );
-    return Stack(
+    return NotificationListener<ScrollNotification>(
+      onNotification: _onScroll,
+      child: Stack(
       fit: StackFit.expand,
       children: [
         for (var index = 0; index < widget.children.length; index++)
@@ -817,6 +689,7 @@ class _ShellPageStackState extends State<_ShellPageStack> {
             ),
           ),
       ],
+      ),
     );
   }
 }

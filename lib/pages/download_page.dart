@@ -2855,6 +2855,7 @@ class _DownloadPageState extends State<DownloadPage> {
         key: PageStorageKey(
           downloaded ? 'downloaded-albums' : 'download-tasks',
         ),
+        padding: const EdgeInsets.only(bottom: AppMetric.dockClearance),
         itemCount: albums.length + 1,
         itemBuilder: (context, index) {
           AppLog.instance.trace(

@@ -1,7 +1,7 @@
 name: xmly_flutter
 description: XMPlus 下载与收听客户端
 publish_to: none
-version: 1.2.7+20
+version: 1.2.8+2021
 environment:
   sdk: '>=3.13.7 <4.0.0'
   flutter: '>=3.47.9'
@@ -40,6 +40,8 @@ dependencies:
   xmplus_android_background:
     path: packages/xmplus_android_background
 dev_dependencies:
+  flutter_test:
+    sdk: flutter
   sentry_dart_plugin: 3.4.0
   analyzer: 14.7.0
 sentry:

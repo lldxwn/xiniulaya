@@ -10,7 +10,8 @@ import '../services/app_log.dart';
 import '../storage/app_storage.dart';
 
 class AppAppearance extends ChangeNotifier {
-  static const defaultSeedColor = 0xFFCF4A3A;
+  /// 朱砂印红 — the one accent the paper-and-ink palette borrows.
+  static const defaultSeedColor = 0xFFC4553B;
 
   AppAppearance(this.storage) {
     AppLog.instance.trace("lib/common/theme.dart::AppAppearance.new");
@@ -58,7 +59,12 @@ class AppAppearance extends ChangeNotifier {
         oledBlack is! bool) {
       throw const FormatException('外观设置无效，请恢复有效备份');
     }
-    _seedColor = Color(color);
+    // 0xFFCF4A3A was the old default seed. Treat it as "never customised" so
+    // existing installs pick up the new 朱砂 accent instead of keeping the
+    // pre-redesign orange-red.
+    _seedColor = color == 0xFFCF4A3A
+        ? const Color(defaultSeedColor)
+        : Color(color);
     _textScale = scale.toDouble();
     _oledBlack = oledBlack;
   }
@@ -206,22 +212,30 @@ class AppPalette extends ThemeExtension<AppPalette> {
     required this.accent,
     required this.accentSoft,
     required this.onAccent,
+    required this.glassTop,
+    required this.glassBottom,
+    required this.glassEdge,
+    required this.scrim,
   });
 
   /// Neutral light palette used when a [Theme] carries no [AppPalette].
   static const lightFallback = AppPalette(
-    bg: Color(0xFFF7F7F5),
+    bg: Color(0xFFF6F4EF),
     surface: Color(0xFFFFFFFF),
     raised: Color(0xFFFFFFFF),
-    sunken: Color(0xFFEDEDEA),
-    textPrimary: Color(0xFF17171A),
-    textSecondary: Color(0xFF66666E),
-    textFaint: Color(0xFF9B9BA3),
-    hairline: Color(0xFFE6E6E1),
-    hairlineStrong: Color(0xFFD3D3CC),
-    accent: Color(0xFFCF4A3A),
-    accentSoft: Color(0xFFF9E9E6),
+    sunken: Color(0xFFEDEAE3),
+    textPrimary: Color(0xFF171614),
+    textSecondary: Color(0xFF6B6862),
+    textFaint: Color(0xFF9A968D),
+    hairline: Color(0xFFE6E2D9),
+    hairlineStrong: Color(0xFFD3CEC2),
+    accent: Color(0xFFC4553B),
+    accentSoft: Color(0xFFF8E8E2),
     onAccent: Color(0xFFFFFFFF),
+    glassTop: Color(0x9EFFFFFF),
+    glassBottom: Color(0x66FFFFFF),
+    glassEdge: Color(0xCCFFFFFF),
+    scrim: Color(0x70000000),
   );
 
   /// Page background.
@@ -260,6 +274,18 @@ class AppPalette extends ThemeExtension<AppPalette> {
   /// Foreground painted on [accent].
   final Color onAccent;
 
+  /// Top stop of the dock glass gradient (white at 62 % in light mode).
+  final Color glassTop;
+
+  /// Bottom stop of the dock glass gradient (white at 40 % in light mode).
+  final Color glassBottom;
+
+  /// 1px top highlight of the dock glass.
+  final Color glassEdge;
+
+  /// Modal scrim (44 % black).
+  final Color scrim;
+
   /// Resolves the palette of [context], falling back to [lightFallback].
   static AppPalette of(BuildContext context) {
     AppLog.instance.trace("lib/common/theme.dart::AppPalette.of");
@@ -280,6 +306,10 @@ class AppPalette extends ThemeExtension<AppPalette> {
     Color? accent,
     Color? accentSoft,
     Color? onAccent,
+    Color? glassTop,
+    Color? glassBottom,
+    Color? glassEdge,
+    Color? scrim,
   }) {
     AppLog.instance.trace("lib/common/theme.dart::AppPalette.copyWith");
     return AppPalette(
@@ -295,6 +325,10 @@ class AppPalette extends ThemeExtension<AppPalette> {
       accent: accent ?? this.accent,
       accentSoft: accentSoft ?? this.accentSoft,
       onAccent: onAccent ?? this.onAccent,
+      glassTop: glassTop ?? this.glassTop,
+      glassBottom: glassBottom ?? this.glassBottom,
+      glassEdge: glassEdge ?? this.glassEdge,
+      scrim: scrim ?? this.scrim,
     );
   }
 
@@ -317,6 +351,10 @@ class AppPalette extends ThemeExtension<AppPalette> {
       accent: Color.lerp(accent, other.accent, t) ?? accent,
       accentSoft: Color.lerp(accentSoft, other.accentSoft, t) ?? accentSoft,
       onAccent: Color.lerp(onAccent, other.onAccent, t) ?? onAccent,
+      glassTop: Color.lerp(glassTop, other.glassTop, t) ?? glassTop,
+      glassBottom: Color.lerp(glassBottom, other.glassBottom, t) ?? glassBottom,
+      glassEdge: Color.lerp(glassEdge, other.glassEdge, t) ?? glassEdge,
+      scrim: Color.lerp(scrim, other.scrim, t) ?? scrim,
     );
   }
 }
@@ -390,7 +428,26 @@ abstract final class AppMetric {
   static const double radiusSheet = 20;
 
   /// Floating dock corner.
-  static const double radiusDock = 24;
+  static const double radiusDock = 26;
+
+  /// Dock glass height (328 × 66 on the 360dp baseline).
+  static const double dockHeight = 66;
+
+  /// Maximum dock width; wider screens keep the phone proportion.
+  static const double dockMaxWidth = 328;
+
+  /// Selected dock capsule: 62 × 52, corner 19 — covers icon *and* label.
+  static const double dockPillWidth = 62;
+  static const double dockPillHeight = 52;
+  static const double radiusDockPill = 19;
+
+  /// Centre vinyl: 52dp disc inside a 58dp progress ring.
+  static const double dockDisc = 52;
+  static const double dockRing = 58;
+
+  /// Lists leave this much room below their last row so content can scroll
+  /// under the floating dock instead of stopping above it.
+  static const double dockClearance = 96;
 }
 
 /// Type scale for the redesign. Every style takes its colors from [AppPalette].
@@ -507,6 +564,18 @@ abstract final class AppType {
     );
   }
 
+  /// Player episode headline (22/600) — one step above [pageTitle].
+  static TextStyle display(AppPalette palette) {
+    AppLog.instance.trace("lib/common/theme.dart::AppType.display");
+    return TextStyle(
+      fontSize: 22,
+      fontWeight: FontWeight.w600,
+      height: 1.28,
+      letterSpacing: -.2,
+      color: palette.textPrimary,
+    );
+  }
+
   /// Now-playing artist line.
   static TextStyle trackArtist(AppPalette palette) {
     AppLog.instance.trace("lib/common/theme.dart::AppType.trackArtist");
@@ -554,9 +623,13 @@ abstract final class AppType {
 
 /// Resolves the neutral surfaces for [brightness] and derives the accent wash
 /// from the seed accent so that changing the theme color in settings still works.
+///
+/// The neutrals are fixed "paper and ink" values (#F6F4EF / #171614) and never
+/// follow the seed: switching the accent must not tint the background, the text
+/// or the hairlines, or contrast drifts away from the measured baseline.
 AppPalette _buildPalette({
   required Brightness brightness,
-  required Color accent,
+  required Color accentSeed,
   bool oledBlack = false,
 }) {
   AppLog.instance.trace("lib/common/theme.dart::_buildPalette");
@@ -566,39 +639,56 @@ AppPalette _buildPalette({
   final bg = oled
       ? const Color(0xFF000000)
       : dark
-      ? const Color(0xFF0E0E10)
-      : const Color(0xFFF7F7F5);
+      ? const Color(0xFF0E0F0E)
+      : const Color(0xFFF6F4EF);
   final surface = oled
       ? const Color(0xFF000000)
       : dark
-      ? const Color(0xFF17171A)
+      ? const Color(0xFF171817)
       : const Color(0xFFFFFFFF);
+  // Dark mode is not an inversion: the accent is lifted to #E0705A so it keeps
+  // roughly 4.5:1 on the warm charcoal instead of sinking into it.
+  final accent = dark ? _liftForDark(accentSeed) : accentSeed;
   return AppPalette(
     bg: bg,
     surface: surface,
     raised: oled
-        ? const Color(0xFF101012)
+        ? const Color(0xFF101110)
         : dark
-        ? const Color(0xFF1E1E22)
+        ? const Color(0xFF1D1F1D)
         : const Color(0xFFFFFFFF),
     sunken: oled
-        ? const Color(0xFF0A0A0B)
+        ? const Color(0xFF0A0B0A)
         : dark
-        ? const Color(0xFF121214)
-        : const Color(0xFFEDEDEA),
-    textPrimary: dark ? const Color(0xFFF1F1EF) : const Color(0xFF17171A),
-    textSecondary: dark ? const Color(0xFF9C9CA4) : const Color(0xFF66666E),
-    textFaint: dark ? const Color(0xFF6B6B73) : const Color(0xFF9B9BA3),
-    hairline: dark ? const Color(0xFF2A2A2E) : const Color(0xFFE6E6E1),
-    hairlineStrong: dark ? const Color(0xFF3A3A40) : const Color(0xFFD3D3CC),
+        ? const Color(0xFF131513)
+        : const Color(0xFFEDEAE3),
+    textPrimary: dark ? const Color(0xFFF2F0EA) : const Color(0xFF171614),
+    textSecondary: dark ? const Color(0xFFA6A29A) : const Color(0xFF6B6862),
+    textFaint: dark ? const Color(0xFF726F69) : const Color(0xFF9A968D),
+    hairline: dark ? const Color(0xFF2B2D2A) : const Color(0xFFE6E2D9),
+    hairlineStrong: dark ? const Color(0xFF3B3E3A) : const Color(0xFFD3CEC2),
     accent: accent,
     // Opaque wash keeps text contrast predictable on every neutral surface.
     accentSoft: Color.alphaBlend(
-      accent.withValues(alpha: dark ? .14 : .12),
+      accent.withValues(alpha: dark ? .18 : .12),
       dark ? bg : Colors.white,
     ),
     onAccent: dark ? const Color(0xFF1A0F0C) : const Color(0xFFFFFFFF),
+    glassTop: dark ? const Color(0x1AFFFFFF) : const Color(0x9EFFFFFF),
+    glassBottom: dark ? const Color(0x0AFFFFFF) : const Color(0x66FFFFFF),
+    glassEdge: dark ? const Color(0x38FFFFFF) : const Color(0xCCFFFFFF),
+    scrim: dark ? const Color(0x8A000000) : const Color(0x70000000),
   );
+}
+
+/// Lifts a light-mode accent to a readable tint on the dark charcoal surface.
+Color _liftForDark(Color seed) {
+  AppLog.instance.trace("lib/common/theme.dart::_liftForDark");
+  final hsl = HSLColor.fromColor(seed);
+  return hsl
+      .withLightness((hsl.lightness + .12).clamp(0, .78))
+      .withSaturation((hsl.saturation + .10).clamp(0, 1))
+      .toColor();
 }
 
 /// Maps [AppPalette] onto the Material roles the rest of the app reads.
@@ -649,7 +739,7 @@ ThemeData getThemeData({
   );
   final palette = _buildPalette(
     brightness: brightness,
-    accent: seeded.primary,
+    accentSeed: seedColor,
     oledBlack: oledBlack,
   );
   final colorScheme = _buildScheme(seeded: seeded, palette: palette);
@@ -780,19 +870,19 @@ ThemeData getThemeData({
       interactive: true,
     ),
     snackBarTheme: SnackBarThemeData(
+      behavior: SnackBarBehavior.floating,
       elevation: 0,
+      insetPadding: const EdgeInsets.fromLTRB(16, 0, 16, 96),
       actionTextColor: palette.accent,
-      closeIconColor: palette.textSecondary,
-      backgroundColor: palette.raised,
-      contentTextStyle: TextStyle(
+      closeIconColor: Colors.white70,
+      backgroundColor: const Color(0xFF232522),
+      contentTextStyle: const TextStyle(
         fontFamily: fontFamily,
         fontSize: 13,
-        color: palette.textPrimary,
+        height: 1.35,
+        color: Color(0xFFF4F2EC),
       ),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(AppMetric.radiusCard),
-        side: BorderSide(color: palette.hairline),
-      ),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
     ),
     popupMenuTheme: PopupMenuThemeData(
       position: PopupMenuPosition.under,
@@ -819,7 +909,7 @@ ThemeData getThemeData({
       elevation: 0,
       shadowColor: softShadow,
       surfaceTintColor: Colors.transparent,
-      barrierColor: colorScheme.scrim.withValues(alpha: dark ? .32 : .2),
+      barrierColor: palette.scrim,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(AppMetric.radiusDialog),
       ),

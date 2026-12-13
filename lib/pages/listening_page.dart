@@ -11,7 +11,7 @@ import '../common/theme.dart';
 import '../common/widgets/adaptive_text.dart';
 import '../common/widgets/app_empty_state.dart';
 import '../common/widgets/app_search_field.dart';
-import '../common/widgets/app_tab_button.dart';
+import '../common/widgets/app_segmented_tabs.dart';
 import '../common/widgets/app_top_bar.dart';
 import '../common/widgets/confirmation_dialog.dart';
 import '../models/xmly_models.dart';
@@ -1627,6 +1627,10 @@ class _ListeningPageState extends State<ListeningPage>
                     : tile(row as T);
               },
             ),
+            // Lets the last row scroll under the floating dock.
+            const SliverToBoxAdapter(
+              child: SizedBox(height: AppMetric.dockClearance),
+            ),
           ],
         ),
       ),
@@ -2372,9 +2376,7 @@ class _ListeningPageState extends State<ListeningPage>
               color: palette.textSecondary,
             ),
             const SizedBox(width: 12),
-            Expanded(
-              child: Text('关注的主播', style: AppType.listTitle(palette)),
-            ),
+            Expanded(child: Text('关注的主播', style: AppType.listTitle(palette))),
             Icon(
               Icons.chevron_right_rounded,
               size: 18,
@@ -2401,11 +2403,7 @@ class _ListeningPageState extends State<ListeningPage>
       onPrimary: _openAccount,
       secondaryLabel: discover == null ? null : '先随便听听',
       onSecondary: discover,
-      hints: const [
-        '不登录也能搜索、播放和下载',
-        '支持多个账号分别保存听单',
-        '登录后可查看云端收听历史',
-      ],
+      hints: const ['不登录也能搜索、播放和下载', '支持多个账号分别保存听单', '登录后可查看云端收听历史'],
     );
   }
 
@@ -2428,65 +2426,44 @@ class _ListeningPageState extends State<ListeningPage>
       children: [
         _libraryHeader(),
         if (_searchVisible) _searchBar(),
-        Expanded(
-          child: Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 960),
-              child: NestedScrollView(
-                headerSliverBuilder: (context, innerBoxIsScrolled) {
+        Padding(
+          padding: const EdgeInsets.symmetric(
+            horizontal: AppMetric.pageHorizontal,
+          ),
+          child: AnimatedBuilder(
+            animation: _tabs.animation ?? _tabs,
+            builder: (context, _) {
+              AppLog.instance.trace(
+                "lib/pages/listening_page.dart::_ListeningPageState.build.closure#1",
+              );
+              return AppSegmentedTabs(
+                key: const ValueKey('listeningContentTabs'),
+                padding: EdgeInsets.zero,
+                labels: const ['听更新', '订阅', '历史', '收藏', '书签'],
+                progress: _tabs.animation?.value ?? _tabs.index.toDouble(),
+                selected: (_tabs.animation?.value ?? _tabs.index.toDouble())
+                    .round(),
+                onSelected: (index) {
                   AppLog.instance.trace(
-                    "lib/pages/listening_page.dart::_ListeningPageState.build.closure#1",
+                    "lib/pages/listening_page.dart::_ListeningPageState.build.closure#1.closure#1",
                   );
-                  return [
-                    SliverToBoxAdapter(
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: AppMetric.pageHorizontal,
-                        ),
-                        child: Align(
-                          alignment: Alignment.centerLeft,
-                          child: AppTabStrip(
-                            key: const ValueKey('listeningContentTabs'),
-                            children: [
-                              for (final (index, label) in const [
-                                (0, '听更新'),
-                                (1, '订阅'),
-                                (2, '历史'),
-                                (3, '收藏'),
-                                (4, '书签'),
-                              ])
-                                AppTabButton(
-                                  key: ValueKey(index),
-                                  label: label,
-                                  selected: _selectedTab == index,
-                                  onPressed: () {
-                                    AppLog.instance.trace(
-                                      "lib/pages/listening_page.dart::_ListeningPageState.build.closure#1.closure#1",
-                                    );
-                                    _tabs.animateTo(index);
-                                  },
-                                ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                    if (_acting)
-                      const SliverToBoxAdapter(child: LinearProgressIndicator()),
-                  ];
+                  _tabs.animateTo(index);
                 },
-                body: TabBarView(
-                  controller: _tabs,
-                  children: [
-                    _updatesTab(),
-                    _subscriptionsTab(),
-                    _historyTab(),
-                    _favoritesTab(),
-                    _bookmarksTab(),
-                  ],
-                ),
-              ),
-            ),
+              );
+            },
+          ),
+        ),
+        if (_acting) const LinearProgressIndicator(),
+        Expanded(
+          child: TabBarView(
+            controller: _tabs,
+            children: [
+              _updatesTab(),
+              _subscriptionsTab(),
+              _historyTab(),
+              _favoritesTab(),
+              _bookmarksTab(),
+            ],
           ),
         ),
       ],

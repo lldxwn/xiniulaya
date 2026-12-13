@@ -1739,6 +1739,16 @@ class _PlayerPanelState extends State<PlayerPanel> {
         : track.title;
   }
 
+  /// Album name for the player's top bar; the episode title lives at 22/600
+  /// in the info block below the artwork.
+  String get _albumTitle {
+    AppLog.instance.trace(
+      "lib/pages/player_panel.dart::_PlayerPanelState._albumTitle.get",
+    );
+    final album = _runtime.player.current?.album.trim() ?? '';
+    return album.isEmpty ? '正在播放' : album;
+  }
+
   String _trackArtist(Track? track) {
     AppLog.instance.trace(
       "lib/pages/player_panel.dart::_PlayerPanelState._trackArtist",
@@ -1989,8 +1999,6 @@ class _PlayerPanelState extends State<PlayerPanel> {
     final track = player.current;
     final artist = _trackArtist(track);
     final hasTrack = track != null;
-    final likeCount = _likeCount;
-    final sleep = player.policy.sleepRequest;
     return SizedBox(
       width: AppMetric.touchTarget,
       child: PopupMenuButton<String>(
@@ -2009,25 +2017,10 @@ class _PlayerPanelState extends State<PlayerPanel> {
               _settings();
             case 'segments':
               _skipSegments();
-            case 'backward':
-              unawaited(_act(player.seekBackward));
-            case 'forward':
-              unawaited(_act(player.seekForward));
-            case 'bookmark':
-              unawaited(_bookmark(track));
-            case 'like':
-              if (track != null) unawaited(_likeAction(track));
-            case 'retryLikes':
-              if (track != null) {
-                unawaited(_refreshLikeCount(track, force: true));
-              }
             case 'album':
               if (track != null) _openAlbum(track.albumId);
             case 'anchor':
               if (track != null) _openAnchor(track, artist);
-            case 'cancelSleep':
-              player.cancelSleep();
-              _runtime.changed();
           }
         },
         itemBuilder: (context) {
@@ -2037,50 +2030,10 @@ class _PlayerPanelState extends State<PlayerPanel> {
           return [
             _menuItem('settings', Icons.tune_rounded, '播放设置'),
             _menuItem('segments', Icons.fast_forward_rounded, '片头片尾'),
-            _menuItem(
-              'backward',
-              Icons.replay_rounded,
-              '快退 ${player.effectiveSettings.seekBackwardSeconds} 秒',
-              enabled: hasTrack,
-            ),
-            _menuItem(
-              'forward',
-              Icons.forward_rounded,
-              '快进 ${player.effectiveSettings.seekForwardSeconds} 秒',
-              enabled: hasTrack,
-            ),
-            _menuItem(
-              'bookmark',
-              Icons.bookmark_add_outlined,
-              '添加书签',
-              enabled: hasTrack,
-            ),
-            _menuItem(
-              'like',
-              _liked ? Icons.thumb_up_rounded : Icons.thumb_up_outlined,
-              likeCount == null ? '点赞' : '点赞 · $likeCount',
-              enabled: hasTrack && !_likeBusy && !_likeCountLoading,
-            ),
-            if (_likeError != null)
-              _menuItem(
-                'likeError',
-                Icons.error_outline_rounded,
-                _likeError ?? '',
-                enabled: false,
-              ),
-            if (_likeCountError != null)
-              _menuItem(
-                'retryLikes',
-                Icons.refresh_rounded,
-                '重试点赞数',
-                enabled: hasTrack && !_likeCountLoading,
-              ),
             if (track != null && track.albumId.isNotEmpty)
               _menuItem('album', Icons.album_outlined, '查看专辑'),
             if (hasTrack && artist.isNotEmpty)
               _menuItem('anchor', Icons.podcasts_rounded, '查看主播'),
-            if (sleep != null)
-              _menuItem('cancelSleep', Icons.timer_off_outlined, '取消定时'),
           ];
         },
       ),
@@ -2171,20 +2124,16 @@ class _PlayerPanelState extends State<PlayerPanel> {
         : null;
     final queueLength = player.queue.length;
     final message = _error ?? player.error ?? player.warning;
-    final headline = track == null
-        ? '尚未选择声音'
-        : track.album.isNotEmpty
-        ? track.album
-        : _title;
+    final headline = track == null ? '尚未选择声音' : _title;
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
         Text(
           headline,
-          maxLines: 1,
+          maxLines: 2,
           overflow: TextOverflow.ellipsis,
           textAlign: TextAlign.center,
-          style: AppType.trackTitle(palette),
+          style: AppType.display(palette),
         ),
         if (artist.isNotEmpty)
           InkWell(
@@ -2478,10 +2427,12 @@ class _PlayerPanelState extends State<PlayerPanel> {
     );
     final player = _runtime.player;
     final blocked = _busy || _cancelling;
+    final back = player.effectiveSettings.seekBackwardSeconds;
+    final forward = player.effectiveSettings.seekForwardSeconds;
     return SizedBox(
-      height: 88,
+      height: 80,
       child: Row(
-        mainAxisAlignment: MainAxisAlignment.center,
+        mainAxisAlignment: MainAxisAlignment.spaceEvenly,
         children: [
           _transportButton(
             label: '上一集',
@@ -2494,10 +2445,35 @@ class _PlayerPanelState extends State<PlayerPanel> {
                     );
                     unawaited(_act(player.previous));
                   },
+            size: 56,
           ),
-          const SizedBox(width: 24),
+          _skipButton(
+            label: '快退 $back 秒',
+            icon: Icons.replay_rounded,
+            seconds: back,
+            onPressed: track == null || blocked
+                ? null
+                : () {
+                    AppLog.instance.trace(
+                      "lib/pages/player_panel.dart::_PlayerPanelState._transportRow.closure#2",
+                    );
+                    unawaited(_act(player.seekBackward));
+                  },
+          ),
           _transportPrimary(track),
-          const SizedBox(width: 24),
+          _skipButton(
+            label: '快进 $forward 秒',
+            icon: Icons.forward_rounded,
+            seconds: forward,
+            onPressed: track == null || blocked
+                ? null
+                : () {
+                    AppLog.instance.trace(
+                      "lib/pages/player_panel.dart::_PlayerPanelState._transportRow.closure#3",
+                    );
+                    unawaited(_act(player.seekForward));
+                  },
+          ),
           _transportButton(
             label: '下一集',
             icon: Icons.skip_next_rounded,
@@ -2505,12 +2481,62 @@ class _PlayerPanelState extends State<PlayerPanel> {
                 ? null
                 : () {
                     AppLog.instance.trace(
-                      "lib/pages/player_panel.dart::_PlayerPanelState._transportRow.closure#2",
+                      "lib/pages/player_panel.dart::_PlayerPanelState._transportRow.closure#4",
                     );
                     unawaited(_act(player.next));
                   },
+            size: 56,
           ),
         ],
+      ),
+    );
+  }
+
+  /// 56dp skip key with the second count set inside the circular arrow.
+  Widget _skipButton({
+    required String label,
+    required IconData icon,
+    required int seconds,
+    required VoidCallback? onPressed,
+  }) {
+    AppLog.instance.trace(
+      "lib/pages/player_panel.dart::_PlayerPanelState._skipButton",
+    );
+    final palette = AppPalette.of(context);
+    final color = onPressed == null ? palette.textFaint : palette.textPrimary;
+    return Tooltip(
+      message: label,
+      child: Semantics(
+        button: true,
+        enabled: onPressed != null,
+        label: label,
+        child: SizedBox.square(
+          dimension: 56,
+          child: InkResponse(
+            radius: 28,
+            onTap: onPressed,
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                Icon(icon, size: 30, color: color),
+                Padding(
+                  padding: const EdgeInsets.only(top: 1),
+                  child: Text(
+                    '$seconds',
+                    style: TextStyle(
+                      fontSize: 8,
+                      height: 1,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: -.3,
+                      color: color,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -2529,110 +2555,175 @@ class _PlayerPanelState extends State<PlayerPanel> {
     return playbackTime(remaining.inSeconds.toDouble());
   }
 
-  Widget _secondaryItem({
-    required String label,
-    required IconData icon,
-    required VoidCallback? onPressed,
-    bool active = false,
-  }) {
+  Widget _toolPanel(Track? track) {
     AppLog.instance.trace(
-      "lib/pages/player_panel.dart::_PlayerPanelState._secondaryItem",
+      "lib/pages/player_panel.dart::_PlayerPanelState._toolPanel",
     );
-    final palette = AppPalette.of(context);
-    final color = active ? palette.accent : palette.textSecondary;
-    return InkWell(
-      onTap: onPressed,
-      borderRadius: BorderRadius.circular(AppMetric.radiusChip),
-      child: SizedBox(
-        height: 44,
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(
-              icon,
-              size: 18,
-              color: onPressed == null ? palette.textFaint : color,
-            ),
-            const SizedBox(height: 2),
-            Text(
-              label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 11,
-                height: 1.2,
-                fontWeight: FontWeight.w500,
-                color: onPressed == null ? palette.textFaint : color,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
+    final player = _runtime.player;
+    final sleep = player.policy.sleepRequest;
+    final blocked = _busy || _cancelling;
+    Widget cell(Widget child) {
+      AppLog.instance.trace(
+        "lib/pages/player_panel.dart::_PlayerPanelState._toolPanel.cell",
+      );
+      return Expanded(
+        child: SizedBox(height: 72, child: Center(child: child)),
+      );
+    }
 
-  Widget _secondaryRow(Track? track) {
-    AppLog.instance.trace(
-      "lib/pages/player_panel.dart::_PlayerPanelState._secondaryRow",
-    );
-    final sleep = _runtime.player.policy.sleepRequest;
-    // Speed and volume keep their own 44dp buttons; they grow with the system
-    // text scale, so the strip must grow with them instead of clipping.
-    final scale = MediaQuery.textScalerOf(context).scale(12) / 12;
-    return SizedBox(
-      height: math.max(48.0, 44 * scale),
-      child: Row(
+    // The grid keeps a fixed 72dp rhythm; labels stop growing at 1.3× so a
+    // 2.0× system font never clips inside a cell.
+    final grid = MediaQuery.withClampedTextScaling(
+      maxScaleFactor: 1.3,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
         children: [
-          Expanded(
-            child: Center(
-              child: PlaybackSpeedControl(
-                key: ValueKey(('speed', track?.id)),
-                runtime: _runtime,
-                albumId: track?.albumId.isNotEmpty == true
-                    ? track!.albumId
-                    : null,
-                size: 44,
+          Row(
+            children: [
+              cell(
+                PlaybackSpeedControl(
+                  key: ValueKey(('speed', track?.id)),
+                  runtime: _runtime,
+                  albumId: track?.albumId.isNotEmpty == true
+                      ? track!.albumId
+                      : null,
+                  size: 72,
+                  width: 76,
+                  height: 72,
+                  toolMode: true,
+                ),
               ),
-            ),
-          ),
-          Expanded(
-            child: _secondaryItem(
-              label: _sleepLabel(),
-              icon: sleep == null ? Icons.timer_outlined : Icons.timer,
-              active: sleep != null,
-              onPressed: () {
-                AppLog.instance.trace(
-                  "lib/pages/player_panel.dart::_PlayerPanelState._secondaryRow.closure#1",
-                );
-                showSleepTimerDialog(context, _runtime);
-              },
-            ),
-          ),
-          Expanded(
-            child: Center(
-              child: PlaybackVolumeControl(runtime: _runtime, size: 44),
-            ),
-          ),
-          Expanded(
-            child: Center(child: PlaybackModeButton(runtime: _runtime)),
-          ),
-          if (_hasManuscript && _paneCount == 1)
-            Expanded(
-              child: _secondaryItem(
-                label: '文稿',
-                icon: Icons.article_outlined,
-                active: _selectedPage == 1,
-                onPressed: () {
-                  AppLog.instance.trace(
-                    "lib/pages/player_panel.dart::_PlayerPanelState._secondaryRow.closure#2",
-                  );
-                  _selectPage(_selectedPage == 1 ? 0 : 1);
-                },
+              cell(
+                PlaybackActionButton(
+                  width: 76,
+                  height: 72,
+                  tooltip: sleep == null ? '睡眠定时' : '睡眠定时 · ${_sleepLabel()}',
+                  icon: Icon(
+                    sleep == null ? Icons.timer_outlined : Icons.timer,
+                  ),
+                  label: '定时',
+                  active: sleep != null,
+                  onPressed: () {
+                    AppLog.instance.trace(
+                      "lib/pages/player_panel.dart::_PlayerPanelState._toolPanel.closure#1",
+                    );
+                    showSleepTimerDialog(context, _runtime);
+                  },
+                ),
               ),
-            ),
+              cell(
+                PlaybackVolumeControl(
+                  runtime: _runtime,
+                  size: 72,
+                  width: 76,
+                  height: 72,
+                  toolMode: true,
+                ),
+              ),
+              cell(
+                PlaybackModeButton(
+                  runtime: _runtime,
+                  size: 64,
+                  showLabel: true,
+                ),
+              ),
+            ],
+          ),
+          Row(
+            children: [
+              cell(
+                PlaybackActionButton(
+                  width: 76,
+                  height: 72,
+                  tooltip: '添加书签',
+                  icon: const Icon(Icons.bookmark_add_outlined),
+                  label: '书签',
+                  onPressed: track == null || blocked
+                      ? null
+                      : () {
+                          AppLog.instance.trace(
+                            "lib/pages/player_panel.dart::_PlayerPanelState._toolPanel.closure#2",
+                          );
+                          unawaited(_bookmark(track));
+                        },
+                ),
+              ),
+              cell(
+                PlaybackActionButton(
+                  width: 76,
+                  height: 72,
+                  tooltip:
+                      _likeError ?? _likeCountError ?? (_liked ? '取消点赞' : '点赞'),
+                  icon: Icon(
+                    _likeError != null || _likeCountError != null
+                        ? Icons.thumb_up_alt_outlined
+                        : _liked
+                        ? Icons.thumb_up_rounded
+                        : Icons.thumb_up_outlined,
+                  ),
+                  label: _liked ? '已赞' : '点赞',
+                  active: _liked,
+                  onPressed: track == null || _likeBusy || _likeCountLoading
+                      ? null
+                      : () {
+                          AppLog.instance.trace(
+                            "lib/pages/player_panel.dart::_PlayerPanelState._toolPanel.closure#3",
+                          );
+                          unawaited(_likeAction(track));
+                        },
+                ),
+              ),
+              cell(
+                PlaybackActionButton(
+                  width: 76,
+                  height: 72,
+                  tooltip: '播放列表',
+                  icon: const Icon(Icons.queue_music_rounded),
+                  label: '列表',
+                  onPressed: () {
+                    AppLog.instance.trace(
+                      "lib/pages/player_panel.dart::_PlayerPanelState._toolPanel.closure#4",
+                    );
+                    _queue();
+                  },
+                ),
+              ),
+              cell(
+                _hasManuscript && _paneCount == 1
+                    ? PlaybackActionButton(
+                        width: 76,
+                        height: 72,
+                        tooltip: '文稿',
+                        icon: const Icon(Icons.article_outlined),
+                        label: '文稿',
+                        active: _selectedPage == 1,
+                        onPressed: () {
+                          AppLog.instance.trace(
+                            "lib/pages/player_panel.dart::_PlayerPanelState._toolPanel.closure#5",
+                          );
+                          _selectPage(_selectedPage == 1 ? 0 : 1);
+                        },
+                      )
+                    : PlaybackActionButton(
+                        width: 76,
+                        height: 72,
+                        tooltip: '播放设置',
+                        icon: const Icon(Icons.tune_rounded),
+                        label: '设置',
+                        onPressed: () {
+                          AppLog.instance.trace(
+                            "lib/pages/player_panel.dart::_PlayerPanelState._toolPanel.closure#6",
+                          );
+                          _settings();
+                        },
+                      ),
+              ),
+            ],
+          ),
         ],
       ),
     );
+    return grid;
   }
 
   /// The now-playing page: artwork absorbs the slack, controls sit at the
@@ -2648,26 +2739,27 @@ class _PlayerPanelState extends State<PlayerPanel> {
       const SizedBox(height: 4),
       _progressRow(),
       _transportRow(track),
-      _secondaryRow(track),
+      _toolPanel(track),
     ];
     return LayoutBuilder(
       builder: (context, constraints) {
         AppLog.instance.trace(
           "lib/pages/player_panel.dart::_PlayerPanelState._nowPlayingPage.closure#1",
         );
-        // Info (90) + gap (4) + progress (48) + transport (88) + secondary (48)
-        // at the default text scale; the two text-driven strips grow with it.
+        // Info (124) + gap (4) + progress (48) + transport (80) + tools (144),
+        // plus the 12dp floor above the gesture bar. The two text-driven strips
+        // grow with the system scale, so the artwork yields space first.
         final textScale = MediaQuery.textScalerOf(context).scale(12) / 12;
-        final fixed = 230.0 + 64 * textScale;
+        final fixed = 412.0 + 24 * textScale;
         final room = constraints.maxHeight - fixed;
-        if (room < 150) {
+        if (room < 140) {
           return SingleChildScrollView(
             key: const PageStorageKey('playerPlayback'),
             padding: const EdgeInsets.fromLTRB(
               AppMetric.pageHorizontal,
               12,
               AppMetric.pageHorizontal,
-              16,
+              12,
             ),
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -2696,7 +2788,7 @@ class _PlayerPanelState extends State<PlayerPanel> {
             AppMetric.pageHorizontal,
             0,
             AppMetric.pageHorizontal,
-            16,
+            12,
           ),
           child: Column(
             children: [
@@ -3147,7 +3239,7 @@ class _PlayerPanelState extends State<PlayerPanel> {
         final track = _runtime.player.current;
         return _withKeyboard(
           Scaffold(
-            appBar: _topBar(_title),
+            appBar: _topBar(_albumTitle),
             body: CoverPlaybackBackdrop(
               coverUrl: track?.coverUrl?.toString(),
               child: SafeArea(top: false, child: _paneArea()),

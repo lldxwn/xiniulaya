@@ -172,9 +172,11 @@ class _SettingsPageState extends State<SettingsPage> {
     );
 
     return ListView(
-      padding: const EdgeInsets.symmetric(
-        vertical: 8,
-        horizontal: AppMetric.pageHorizontal,
+      padding: const EdgeInsets.fromLTRB(
+        AppMetric.pageHorizontal,
+        8,
+        AppMetric.pageHorizontal,
+        AppMetric.dockClearance,
       ),
       children: [
         for (final item in _items)

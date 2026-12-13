@@ -13,12 +13,23 @@ class PlaybackSpeedControl extends StatefulWidget {
     required this.runtime,
     this.albumId,
     this.size = 64,
+    this.toolMode = false,
+    this.width,
+    this.height,
     super.key,
   });
 
   final AppRuntime runtime;
   final String? albumId;
   final double size;
+
+  /// Renders the value as the primary line and 倍速 as the caption, so the
+  /// player's 4×2 tool grid reads as a control panel instead of eight icons.
+  final bool toolMode;
+
+  /// Exact grid cell; defaults to the square [size].
+  final double? width;
+  final double? height;
 
   @override
   State<PlaybackSpeedControl> createState() {
@@ -278,9 +289,23 @@ class _PlaybackSpeedControlState extends State<PlaybackSpeedControl> {
         );
         return PlaybackActionButton(
           size: widget.size,
+          width: widget.width,
+          height: widget.height,
           tooltip: '调整播放倍速',
-          icon: const Icon(Icons.speed_rounded),
-          label: _label(current),
+          icon: widget.toolMode
+              ? Text(
+                  _label(current),
+                  maxLines: 1,
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    height: 1.1,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: -.2,
+                    color: theme.colorScheme.onSurface,
+                  ),
+                )
+              : const Icon(Icons.speed_rounded),
+          label: widget.toolMode ? '倍速' : _label(current),
           onPressed: () {
             AppLog.instance.trace(
               "lib/pages/playback_speed_control.dart::_PlaybackSpeedControlState.build.closure#4.closure#1",

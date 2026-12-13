@@ -14,6 +14,10 @@ class PlaybackActionButton extends StatelessWidget {
     this.size = 64,
     this.emphasized = false,
     this.showLabel = true,
+    this.active = false,
+    this.subLabel,
+    this.width,
+    this.height,
   });
 
   final Widget icon;
@@ -23,6 +27,16 @@ class PlaybackActionButton extends StatelessWidget {
   final double size;
   final bool emphasized;
   final bool showLabel;
+
+  /// Accent foreground for "this state is on" tools (点赞, 文稿, 定时).
+  final bool active;
+
+  /// Optional second line under [label], e.g. 倍速 under 1.0×.
+  final String? subLabel;
+
+  /// Exact hit box; defaults to a square of [size].
+  final double? width;
+  final double? height;
 
   @override
   Widget build(BuildContext context) {
@@ -54,16 +68,20 @@ class PlaybackActionButton extends StatelessWidget {
       child: icon,
     );
 
+    final sub = subLabel;
     return Tooltip(
-      message: tooltip ?? label,
-      child: SizedBox.square(
-        dimension: extent,
+      message: tooltip ?? (sub == null ? label : '$label $sub'),
+      child: SizedBox(
+        width: width ?? extent,
+        height: height ?? extent,
         child: TextButton(
           onPressed: onPressed,
           style:
               TextButton.styleFrom(
                 foregroundColor: emphasized
                     ? colors.onPrimary
+                    : active
+                    ? colors.primary
                     : colors.onSurfaceVariant,
                 backgroundColor: emphasized ? colors.primary : null,
                 disabledBackgroundColor: emphasized
@@ -128,15 +146,33 @@ class PlaybackActionButton extends StatelessWidget {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     iconWidget,
-                    const SizedBox(height: 2),
-                    Flexible(
-                      child: Text(
-                        label,
-                        textAlign: TextAlign.center,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                      ),
+                    SizedBox(height: sub == null ? 2 : 4),
+                    Text(
+                      label,
+                      textAlign: TextAlign.center,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: sub == null
+                          ? null
+                          : TextStyle(
+                              fontSize: 12.5,
+                              height: 1.1,
+                              fontWeight: FontWeight.w600,
+                              color: active ? colors.primary : colors.onSurface,
+                            ),
                     ),
+                    if (sub != null)
+                      Text(
+                        sub,
+                        textAlign: TextAlign.center,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 10.5,
+                          height: 1.2,
+                          letterSpacing: .01,
+                        ),
+                      ),
                   ],
                 )
               : Semantics(label: label, child: iconWidget),

@@ -7,7 +7,7 @@ import '../api/xmly_experience.dart';
 import '../api/xmly_client.dart';
 import '../common/theme.dart';
 import '../common/widgets/app_empty_state.dart';
-import '../common/widgets/app_tab_button.dart';
+import '../common/widgets/app_segmented_tabs.dart';
 import '../common/widgets/app_top_bar.dart';
 import '../common/widgets/content_cross_fade.dart';
 import '../common/widgets/logged_network_image.dart';
@@ -105,6 +105,8 @@ class _HomePageState extends State<HomePage> {
   late String _identity;
   int _section = 0;
   final Set<int> _visitedSections = {0};
+  final _pager = PageController();
+  final _sectionProgress = ValueNotifier<double>(0);
 
   @override
   void initState() {
@@ -113,6 +115,7 @@ class _HomePageState extends State<HomePage> {
     super.initState();
     _identity = widget.runtime.client.cacheIdentity;
     widget.runtime.addListener(_accountChanged);
+    _pager.addListener(_pagerMoved);
     _loadChannels(reset: true);
   }
 
@@ -129,6 +132,51 @@ class _HomePageState extends State<HomePage> {
       _identity = widget.runtime.client.cacheIdentity;
       _loadChannels(reset: true);
     }
+  }
+
+  void _pagerMoved() {
+    AppLog.instance.trace(
+      "lib/pages/home_page.dart::_HomePageState._pagerMoved",
+    );
+    if (!_pager.hasClients) return;
+    _sectionProgress.value = _pager.page ?? _section.toDouble();
+  }
+
+  void _openSection(int index) {
+    AppLog.instance.trace(
+      "lib/pages/home_page.dart::_HomePageState._openSection",
+    );
+    if (index == _section) return;
+    setState(() {
+      AppLog.instance.trace(
+        "lib/pages/home_page.dart::_HomePageState._openSection.closure#1",
+      );
+      _section = index;
+      _visitedSections.add(index);
+    });
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _pager.jumpToPage(index);
+      return;
+    }
+    _pager.animateToPage(
+      index,
+      duration: const Duration(milliseconds: 260),
+      curve: Curves.easeOutCubic,
+    );
+  }
+
+  void _sectionSwiped(int index) {
+    AppLog.instance.trace(
+      "lib/pages/home_page.dart::_HomePageState._sectionSwiped",
+    );
+    if (_section == index) return;
+    setState(() {
+      AppLog.instance.trace(
+        "lib/pages/home_page.dart::_HomePageState._sectionSwiped.closure#1",
+      );
+      _section = index;
+      _visitedSections.add(index);
+    });
   }
 
   void _accountChanged() {
@@ -457,6 +505,8 @@ class _HomePageState extends State<HomePage> {
     _generation++;
     widget.runtime.removeListener(_accountChanged);
     _loadingDelay?.cancel();
+    _pager.dispose();
+    _sectionProgress.dispose();
     super.dispose();
   }
 
@@ -467,68 +517,42 @@ class _HomePageState extends State<HomePage> {
     return Column(
       children: [
         _discoveryHeader(),
-        Padding(
-          padding: const EdgeInsets.symmetric(
-            horizontal: AppMetric.pageHorizontal,
-          ),
-          child: Row(
-            children: [
-              Expanded(
-                child: AppTabStrip(
-                  children: [
-                    for (final (index, label) in const [
-                      '推荐',
-                      '分类',
-                      '排行',
-                    ].indexed)
-                      AppTabButton(
-                        label: label,
-                        selected: _section == index,
-                        onPressed: () {
-                          AppLog.instance.trace(
-                            'lib/pages/home_page.dart::_HomePageState.build.closure#1',
-                          );
-                          setState(() {
-                            AppLog.instance.trace(
-                              'lib/pages/home_page.dart::_HomePageState.build.closure#1.closure#1',
-                            );
-                            _section = index;
-                            _visitedSections.add(index);
-                          });
-                        },
-                      ),
-                  ],
-                ),
-              ),
-              if (_section == 0) _filterButton(),
-            ],
-          ),
+        ValueListenableBuilder<double>(
+          valueListenable: _sectionProgress,
+          builder: (context, progress, _) {
+            AppLog.instance.trace(
+              'lib/pages/home_page.dart::_HomePageState.build.closure#1',
+            );
+            return AppSegmentedTabs(
+              key: const ValueKey('discoverySections'),
+              labels: const ['推荐', '分类', '排行'],
+              progress: progress,
+              selected: _section,
+              onSelected: _openSection,
+            );
+          },
         ),
         Expanded(
-          child: Stack(
-            fit: StackFit.expand,
+          child: PageView(
+            key: const ValueKey('discoverySectionsPager'),
+            controller: _pager,
+            onPageChanged: _sectionSwiped,
             children: [
-              for (final index in _visitedSections)
-                Offstage(
-                  key: ValueKey(index),
-                  offstage: _section != index,
-                  child: TickerMode(
-                    enabled: _section == index,
-                    child: switch (index) {
-                      1 => DiscoveryCategoriesView(
-                        runtime: widget.runtime,
-                        onDownload: widget.onDownload,
-                        onPlayAlbum: widget.onPlayAlbum,
-                      ),
-                      2 => DiscoveryRankingView(
-                        runtime: widget.runtime,
-                        onDownload: widget.onDownload,
-                        onPlayAlbum: widget.onPlayAlbum,
-                      ),
-                      _ => _recommendations(),
-                    },
-                  ),
+              _recommendations(),
+              _KeepAlivePage(
+                child: DiscoveryCategoriesView(
+                  runtime: widget.runtime,
+                  onDownload: widget.onDownload,
+                  onPlayAlbum: widget.onPlayAlbum,
                 ),
+              ),
+              _KeepAlivePage(
+                child: DiscoveryRankingView(
+                  runtime: widget.runtime,
+                  onDownload: widget.onDownload,
+                  onPlayAlbum: widget.onPlayAlbum,
+                ),
+              ),
             ],
           ),
         ),
@@ -609,14 +633,14 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  /// Section-tab trailing menu: the current channel, plus the channel's own
-  /// tab when it has more than one.
+  /// Channel menu in the 44dp top bar.
   ///
-  /// This replaces the retired 32dp chip row and the extra in-feed tab row, so
-  /// the page spends 44 + 40 = 84dp on chrome instead of about 156dp.
-  Widget _filterButton() {
+  /// It used to trail the section tabs, which forced the three tabs to share
+  /// width with a 108dp label. Moving it up keeps 推荐 / 分类 / 排行 exactly
+  /// equal and leaves the whole 84dp header for content.
+  Widget _channelSwitcher() {
     AppLog.instance.trace(
-      'lib/pages/home_page.dart::_HomePageState._filterButton',
+      'lib/pages/home_page.dart::_HomePageState._channelSwitcher',
     );
     final tabsCurrent = _tabsPageId == _pageId;
     final channelCount = _channels.length;
@@ -653,7 +677,7 @@ class _HomePageState extends State<HomePage> {
       onSelected: _selectFilter,
       itemBuilder: (context) {
         AppLog.instance.trace(
-          'lib/pages/home_page.dart::_HomePageState._filterButton.closure#1',
+          'lib/pages/home_page.dart::_HomePageState._channelSwitcher.closure#1',
         );
         return <PopupMenuEntry<String>>[
           if (channelCount > 1)
@@ -681,39 +705,15 @@ class _HomePageState extends State<HomePage> {
               ),
         ];
       },
-      child: SizedBox(
-        height: AppMetric.tabRowHeight,
-        child: Padding(
-          padding: const EdgeInsets.only(left: 8),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 108),
-                child: Text(
-                  label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w500,
-                    color: palette.textSecondary,
-                  ),
-                ),
-              ),
-              Icon(
-                Icons.expand_more_rounded,
-                size: 16,
-                color: palette.textFaint,
-              ),
-            ],
-          ),
-        ),
+      icon: Icon(
+        Icons.swap_horiz_rounded,
+        size: 21,
+        color: palette.textSecondary,
       ),
     );
   }
 
-  /// Applies a [PopupMenuButton] value from [_filterButton].
+  /// Applies a [PopupMenuButton] value from [_channelSwitcher].
   void _selectFilter(String value) {
     AppLog.instance.trace(
       'lib/pages/home_page.dart::_HomePageState._selectFilter',
@@ -739,6 +739,7 @@ class _HomePageState extends State<HomePage> {
     return AppTopBar(
       title: '发现',
       actions: [
+        _channelSwitcher(),
         IconButton(
           key: const ValueKey('homeSearch'),
           tooltip: '搜索',
@@ -832,7 +833,7 @@ class _HomeFeedState extends State<_HomeFeed> {
                 widget.horizontal,
                 0,
                 widget.horizontal,
-                16,
+                AppMetric.dockClearance,
               ),
               sliver: SliverMainAxisGroup(
                 slivers: [
@@ -914,6 +915,41 @@ class _HomeFeedState extends State<_HomeFeed> {
         ),
       ),
     );
+  }
+}
+
+/// Keeps an off-screen discovery page alive so switching tabs does not refetch.
+class _KeepAlivePage extends StatefulWidget {
+  const _KeepAlivePage({required this.child});
+
+  final Widget child;
+
+  @override
+  State<_KeepAlivePage> createState() {
+    AppLog.instance.trace(
+      "lib/pages/home_page.dart::_KeepAlivePage.createState",
+    );
+    return _KeepAlivePageState();
+  }
+}
+
+class _KeepAlivePageState extends State<_KeepAlivePage>
+    with AutomaticKeepAliveClientMixin {
+  @override
+  bool get wantKeepAlive {
+    AppLog.instance.trace(
+      "lib/pages/home_page.dart::_KeepAlivePageState.wantKeepAlive.get",
+    );
+    return true;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    AppLog.instance.trace(
+      "lib/pages/home_page.dart::_KeepAlivePageState.build",
+    );
+    super.build(context);
+    return widget.child;
   }
 }
 

@@ -90,7 +90,7 @@ class _BrowseScroll extends StatelessWidget {
             physics: const AlwaysScrollableScrollPhysics(),
             slivers: [
               SliverPadding(
-                padding: EdgeInsets.fromLTRB(inset, 12, inset, 24),
+                padding: EdgeInsets.fromLTRB(inset, 12, inset, AppMetric.dockClearance),
                 sliver: SliverMainAxisGroup(slivers: slivers),
               ),
             ],

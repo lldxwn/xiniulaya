@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../common/widgets/playback_action_button.dart';
+
 import '../services/app_log.dart';
 import '../services/app_runtime.dart';
 
@@ -30,8 +32,24 @@ IconData playbackModeIcon(String mode) {
 }
 
 class PlaybackModeButton extends StatefulWidget {
-  const PlaybackModeButton({required this.runtime, super.key});
+  const PlaybackModeButton({
+    required this.runtime,
+    this.size = 64,
+    this.showLabel = false,
+    this.width,
+    this.height,
+    super.key,
+  });
+
   final AppRuntime runtime;
+  final double size;
+
+  /// Icon + short label tile for the player's tool grid.
+  final bool showLabel;
+
+  /// Exact grid cell; defaults to the square [size].
+  final double? width;
+  final double? height;
 
   @override
   State<PlaybackModeButton> createState() {
@@ -127,6 +145,34 @@ class _PlaybackModeButtonState extends State<PlaybackModeButton> {
             AppLog.instance.trace(
               "lib/pages/playback_mode_control.dart::_PlaybackModeButtonState.build.closure#1.closure#2",
             );
+            final onPressed = _saving
+                ? null
+                : () {
+                    AppLog.instance.trace(
+                      "lib/pages/playback_mode_control.dart::_PlaybackModeButtonState.build.closure#1.closure#2.closure#1",
+                    );
+                    controller.isOpen ? controller.close() : controller.open();
+                  };
+            if (widget.showLabel) {
+              return PlaybackActionButton(
+                size: widget.size,
+                width: widget.width,
+                height: widget.height,
+                tooltip: playbackModeLabel(mode),
+                icon: Icon(
+                  playbackModeIcon(mode),
+                  color: mode == 'off' ? null : colors.primary,
+                ),
+                label: switch (mode) {
+                  'single' => '单集',
+                  'all' => '循环',
+                  'shuffle' => '随机',
+                  _ => '顺序',
+                },
+                active: mode != 'off',
+                onPressed: onPressed,
+              );
+            }
             return IconButton(
               key: const ValueKey('playbackModeMenu'),
               tooltip: playbackModeLabel(mode),
@@ -134,16 +180,7 @@ class _PlaybackModeButtonState extends State<PlaybackModeButton> {
                 playbackModeIcon(mode),
                 color: mode == 'off' ? null : colors.primary,
               ),
-              onPressed: _saving
-                  ? null
-                  : () {
-                      AppLog.instance.trace(
-                        "lib/pages/playback_mode_control.dart::_PlaybackModeButtonState.build.closure#1.closure#2.closure#1",
-                      );
-                      controller.isOpen
-                          ? controller.close()
-                          : controller.open();
-                    },
+              onPressed: onPressed,
             );
           },
         );
