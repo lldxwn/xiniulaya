@@ -386,6 +386,10 @@ class _PlayerPanelState extends State<PlayerPanel> {
   double? _dragPosition;
   int? _dragEpoch;
   String? _error;
+
+  /// Where a horizontal cover drag started; the left 24dp is reserved for the
+  /// system back gesture and must not switch episodes.
+  double? _coverDragStart;
   XmlyClient? _favoriteClient;
   String? _favoriteKey, _favoriteTrackId, _favoriteError;
   bool? _favorite;
@@ -1828,16 +1832,49 @@ class _PlayerPanelState extends State<PlayerPanel> {
     String? url,
     double size, {
     double radius = AppMetric.radiusHero,
+    bool interactive = false,
   }) {
     AppLog.instance.trace(
       "lib/pages/player_panel.dart::_PlayerPanelState._heroCover",
     );
     final art = _CoverReveal(child: _cover(url, size, radius: radius));
-    if (ModalRoute.of(context) == null ||
-        MediaQuery.disableAnimationsOf(context)) {
-      return art;
-    }
-    return Hero(tag: _coverHeroTag, transitionOnUserGestures: true, child: art);
+    final Widget revealed =
+        ModalRoute.of(context) == null ||
+            MediaQuery.disableAnimationsOf(context)
+        ? art
+        : Hero(tag: _coverHeroTag, transitionOnUserGestures: true, child: art);
+    if (!interactive) return revealed;
+    final player = _runtime.player;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onDoubleTap: () {
+        AppLog.instance.trace(
+          "lib/pages/player_panel.dart::_PlayerPanelState._heroCover.closure#1",
+        );
+        unawaited(_playPause());
+      },
+      onHorizontalDragStart: (details) {
+        AppLog.instance.trace(
+          "lib/pages/player_panel.dart::_PlayerPanelState._heroCover.closure#2",
+        );
+        _coverDragStart = details.localPosition.dx;
+      },
+      onHorizontalDragEnd: (details) {
+        AppLog.instance.trace(
+          "lib/pages/player_panel.dart::_PlayerPanelState._heroCover.closure#3",
+        );
+        final start = _coverDragStart;
+        _coverDragStart = null;
+        if (start == null || start < 24 || _busy || _cancelling) return;
+        final velocity = details.primaryVelocity ?? 0;
+        if (velocity <= -280) {
+          unawaited(_act(player.next));
+        } else if (velocity >= 280) {
+          unawaited(_act(player.previous));
+        }
+      },
+      child: revealed,
+    );
   }
 
   PreferredSizeWidget _topBar(String title) {
@@ -2776,6 +2813,7 @@ class _PlayerPanelState extends State<PlayerPanel> {
                           room - 24,
                         ),
                       ),
+                      interactive: true,
                     ),
                   ),
                 ...content,
@@ -2803,7 +2841,9 @@ class _PlayerPanelState extends State<PlayerPanel> {
                       0.0,
                       math.min(ceiling, artwork.maxHeight - 48),
                     );
-                    return Center(child: _heroCover(coverUrl, side));
+                    return Center(
+                      child: _heroCover(coverUrl, side, interactive: true),
+                    );
                   },
                 ),
               ),
