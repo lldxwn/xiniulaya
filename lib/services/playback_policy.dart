@@ -2,6 +2,13 @@ import 'dart:math';
 
 import "app_log.dart";
 
+/// 上传收听进度未显式设置过时：已登录默认开启，未登录默认关闭。
+/// 显式保存的 false 在登录后也保持关闭。
+bool resolveSyncHistoryPreference(Object? stored, {required bool signedIn}) {
+  if (!signedIn) return false;
+  return stored is bool ? stored : true;
+}
+
 /// Pure playback decisions. Device commands and actual listening accounting live
 /// in PlayerService and UsageLedger, not in this policy.
 class PlaybackSettings {
@@ -243,6 +250,7 @@ class SleepRequest {
     this.action = SleepAction.pause,
     this.minutes = 30,
     this.waitForEnd = false,
+    this.tracks = 1,
   }) {
     AppLog.instance.trace(
       "lib/services/playback_policy.dart::SleepRequest.new",
@@ -251,12 +259,18 @@ class SleepRequest {
     if (minutes < 1 || minutes > 1440) {
       throw const FormatException('定时分钟数必须在 1–1440 之间');
     }
+    if (tracks < 1 || tracks > 5) {
+      throw const FormatException('按集定时必须在 1–5 集之间');
+    }
   }
 
   final SleepMode mode;
   final SleepAction action;
   final int minutes;
   final bool waitForEnd;
+
+  /// For [SleepMode.endOfTrack]: 1 = 播完当前声音, 2–5 = 播完 N 集声音.
+  final int tracks;
 
   factory SleepRequest.fromJson(Map values) {
     AppLog.instance.trace(
@@ -267,10 +281,14 @@ class SleepRequest {
     final wait = values.containsKey('waitForEnd')
         ? values['waitForEnd']
         : false;
+    final tracks = values.containsKey('tracks') ? values['tracks'] : 1;
     final mode = values.containsKey('mode') ? values['mode'] : 'afterDuration';
     final action = values.containsKey('action') ? values['action'] : 'pause';
     if (minutes is! int ||
         wait is! bool ||
+        tracks is! int ||
+        tracks < 1 ||
+        tracks > 5 ||
         !SleepMode.values.any((value) {
           AppLog.instance.trace(
             "lib/services/playback_policy.dart::SleepRequest.factory:fromJson.closure#1",
@@ -300,6 +318,7 @@ class SleepRequest {
       }),
       minutes: minutes,
       waitForEnd: wait,
+      tracks: tracks,
     );
   }
 
@@ -312,6 +331,7 @@ class SleepRequest {
       'action': action.name,
       'mode': mode.name,
       'waitForEnd': waitForEnd,
+      'tracks': tracks,
     };
   }
 }
@@ -331,8 +351,10 @@ class PlaybackPolicy {
   double _duration = 0;
   bool _started = false;
   bool _manual = false;
+  bool _outroSuppressed = false;
   bool _finished = false;
   SleepRequest? _sleepRequest;
+  int _sleepTracksRemaining = 0;
   DateTime? _deadline;
   bool _sleepWaitingForEnd = false;
 
@@ -353,6 +375,15 @@ class PlaybackPolicy {
     return !_manual && _duration > 0 && warning == null;
   }
 
+  /// 片尾跳过不再受整集手动拖动影响：只要时长已知且设置有效就生效，
+  /// 仅当用户主动拖进片尾区间内时才暂缓，避免刚拖过去就被瞬间切集。
+  bool get _canSkipOutro {
+    AppLog.instance.trace(
+      "lib/services/playback_policy.dart::PlaybackPolicy._canSkipOutro.get",
+    );
+    return !_outroSuppressed && _duration > 0 && warning == null;
+  }
+
   double start({
     required double duration,
     double resumePosition = 0,
@@ -368,6 +399,7 @@ class PlaybackPolicy {
     _duration = _knownDuration(duration);
     _started = true;
     _manual = manualReplay;
+    _outroSuppressed = false;
     _finished = false;
     var resume = _clamp(resumePosition);
     final canSkip = _canSkip;
@@ -428,7 +460,7 @@ class PlaybackPolicy {
     final atEnd =
         actualPosition.isFinite && _duration > 0 && actualPosition >= _duration;
     final atOutro =
-        _canSkip &&
+        _canSkipOutro &&
         _settings.skipOutroSeconds > 0 &&
         actualPosition.isFinite &&
         actualPosition >= _duration - _settings.skipOutroSeconds;
@@ -443,7 +475,12 @@ class PlaybackPolicy {
     );
 
     _manual = true;
-    return _clamp(position);
+    final clamped = _clamp(position);
+    _outroSuppressed =
+        _duration > 0 &&
+        _settings.skipOutroSeconds > 0 &&
+        clamped >= _duration - _settings.skipOutroSeconds;
+    return clamped;
   }
 
   static double _knownDuration(double duration) {
@@ -476,6 +513,14 @@ class PlaybackPolicy {
     return _deadline;
   }
 
+  /// How many chapters still need to finish before a per-track timer fires.
+  int get sleepTracksRemaining {
+    AppLog.instance.trace(
+      "lib/services/playback_policy.dart::PlaybackPolicy.sleepTracksRemaining.get",
+    );
+    return _sleepTracksRemaining;
+  }
+
   bool get sleepWaitingForEnd {
     AppLog.instance.trace(
       "lib/services/playback_policy.dart::PlaybackPolicy.sleepWaitingForEnd.get",
@@ -501,6 +546,9 @@ class PlaybackPolicy {
 
     _sleepRequest = request;
     _sleepWaitingForEnd = false;
+    _sleepTracksRemaining = request.mode == SleepMode.endOfTrack
+        ? request.tracks
+        : 0;
     _deadline = request.mode == SleepMode.afterDuration
         ? _clock().add(Duration(minutes: request.minutes))
         : null;
@@ -514,6 +562,7 @@ class PlaybackPolicy {
     _sleepRequest = null;
     _deadline = null;
     _sleepWaitingForEnd = false;
+    _sleepTracksRemaining = 0;
   }
 
   SleepAction _consumeSleep() {
@@ -552,7 +601,13 @@ class PlaybackPolicy {
 
     final request = _sleepRequest;
     if (request == null) return null;
-    if (request.mode == SleepMode.endOfTrack) return _consumeSleep();
+    if (request.mode == SleepMode.endOfTrack) {
+      if (_sleepTracksRemaining > 1) {
+        _sleepTracksRemaining--;
+        return null;
+      }
+      return _consumeSleep();
+    }
     if (_sleepWaitingForEnd || !_clock().isBefore(_deadline!)) {
       return _consumeSleep();
     }

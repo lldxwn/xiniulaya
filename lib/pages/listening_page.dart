@@ -4,14 +4,14 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 
 import '../common/widgets/app_scrollbar.dart';
+import '../common/widgets/logged_network_image.dart';
 import '../api/xmly_experience.dart';
 import '../api/xmly_client.dart';
 import '../api/xmly_history.dart';
 import '../common/theme.dart';
 import '../common/widgets/adaptive_text.dart';
 import '../common/widgets/app_empty_state.dart';
-import '../common/widgets/app_search_field.dart';
-import '../common/widgets/app_segmented_tabs.dart';
+import '../common/widgets/app_icon.dart';
 import '../common/widgets/app_top_bar.dart';
 import '../common/widgets/confirmation_dialog.dart';
 import '../models/xmly_models.dart';
@@ -253,14 +253,22 @@ class ListeningPage extends StatefulWidget {
 class _ListeningPageState extends State<ListeningPage>
     with SingleTickerProviderStateMixin {
   final _search = TextEditingController();
+  final _searchFocus = FocusNode();
   late final TabController _tabs;
-  int _selectedTab = 0;
+  final _tabPager = PageController(initialPage: 2);
+  // 每个 Tab 独立滚动控制器：多个垂直列表同处一个路由时，共用路由的
+  // PrimaryScrollController 会让滚动条拿到多个 ScrollPosition 而报错。
+  final _scrolls = List.generate(5, (_) => ScrollController());
+  int _selectedTab = 2;
+  String? _lastHistoryTrackId;
+  Timer? _historyRefreshTimer;
   Timer? _favoriteSearchTimer;
   bool _favoriteSearchPaused = false;
   final _busy = [false, false, false, false];
   final List<String?> _errors = [null, null, null, null];
   final _requests = [0, 0, 0, 0];
   late int _libraryRevision;
+  int _historyRevision = 0;
   late bool _accountAvailable;
   bool _acting = false;
   bool _searchVisible = false;
@@ -587,13 +595,15 @@ class _ListeningPageState extends State<ListeningPage>
     );
 
     super.initState();
-    _tabs = TabController(length: 5, vsync: this)
+    _tabs = TabController(length: 5, vsync: this, initialIndex: 2)
       ..addListener(_searchTabChanged);
+    _lastHistoryTrackId = widget.runtime.player.current?.id;
     _syncSources();
     _accountKey = _currentKey;
     _libraryRevision = _runtime.libraryRevision;
     _accountAvailable = _signedIn;
     _runtime.addListener(_runtimeChanged);
+    _historyRevision = _runtime.player.historyRevision;
     _refresh();
   }
 
@@ -616,6 +626,7 @@ class _ListeningPageState extends State<ListeningPage>
       "lib/pages/listening_page.dart::_ListeningPageState._runtimeChanged",
     );
 
+    _watchPlaybackChange();
     if (_accountKey != _currentKey || _accountAvailable != _signedIn) {
       _resetAccount();
     } else if (mounted) {
@@ -623,12 +634,45 @@ class _ListeningPageState extends State<ListeningPage>
         _libraryRevision = _runtime.libraryRevision;
         _refreshLibrary();
       }
+      final historyRevision = _runtime.player.historyRevision;
+      if (historyRevision != _historyRevision) {
+        _historyRevision = historyRevision;
+        if (_signedIn) unawaited(_loadHistory());
+      }
       setState(() {
         AppLog.instance.trace(
           "lib/pages/listening_page.dart::_ListeningPageState._runtimeChanged.closure#1",
         );
       });
     }
+  }
+
+  /// 曲目切换后先把本次播放进度同步到云端，再刷新历史列表。
+  void _watchPlaybackChange() {
+    final trackId = widget.runtime.player.current?.id;
+    if (trackId == _lastHistoryTrackId) return;
+    _lastHistoryTrackId = trackId;
+    _historyRefreshTimer?.cancel();
+    if (!_signedIn) return;
+    _historyRefreshTimer = Timer(const Duration(milliseconds: 300), () {
+      if (mounted) unawaited(_syncAndReloadHistory());
+    });
+  }
+
+  Future<void> _syncAndReloadHistory() async {
+    if (!mounted || !_signedIn) return;
+    try {
+      await widget.runtime.player.syncHistory();
+    } catch (error, stack) {
+      _recordListeningError(
+        'History sync after track switch failed',
+        error,
+        stack,
+        recoverable: true,
+      );
+    }
+    if (!mounted || !_signedIn) return;
+    await _loadHistory();
   }
 
   void _resetAccount() {
@@ -641,6 +685,7 @@ class _ListeningPageState extends State<ListeningPage>
     _syncSources();
     _accountKey = _currentKey;
     _libraryRevision = _runtime.libraryRevision;
+    _historyRevision = _runtime.player.historyRevision;
     _accountAvailable = _signedIn;
     ++_accountEpoch;
     setState(() {
@@ -919,6 +964,43 @@ class _ListeningPageState extends State<ListeningPage>
         });
         if (section == 3) _scheduleFavoriteSearch();
       }
+    }
+  }
+
+  void _switchTab(int index) {
+    AppLog.instance.trace(
+      "lib/pages/listening_page.dart::_ListeningPageState._switchTab",
+    );
+    final target = index.clamp(0, 4);
+    if (target != _selectedTab) _closeSearch();
+    if (_tabs.index != target) _tabs.index = target;
+    if (mounted && _selectedTab != target) {
+      setState(() {
+        _selectedTab = target;
+      });
+    }
+    if (!_tabPager.hasClients) return;
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _tabPager.jumpToPage(target);
+    } else {
+      _tabPager.animateToPage(
+        target,
+        duration: const Duration(milliseconds: 220),
+        curve: Curves.easeOutCubic,
+      );
+    }
+  }
+
+  void _onTabPageChanged(int index) {
+    AppLog.instance.trace(
+      "lib/pages/listening_page.dart::_ListeningPageState._onTabPageChanged",
+    );
+    if (index != _selectedTab) _closeSearch();
+    if (_tabs.index != index) _tabs.index = index;
+    if (mounted && _selectedTab != index) {
+      setState(() {
+        _selectedTab = index;
+      });
     }
   }
 
@@ -1387,18 +1469,6 @@ class _ListeningPageState extends State<ListeningPage>
     );
   }
 
-  Widget _itemTitle(String title) {
-    AppLog.instance.trace(
-      "lib/pages/listening_page.dart::_ListeningPageState._itemTitle",
-    );
-    return Text(
-      title,
-      maxLines: 2,
-      overflow: TextOverflow.ellipsis,
-      style: AppType.listTitle(AppPalette.of(context)),
-    );
-  }
-
   Widget _sectionState(int section, VoidCallback refresh) {
     AppLog.instance.trace(
       "lib/pages/listening_page.dart::_ListeningPageState._sectionState",
@@ -1425,6 +1495,22 @@ class _ListeningPageState extends State<ListeningPage>
     );
   }
 
+  final Set<String> _coverAttempted = <String>{};
+
+  void _requestAlbumCover(String albumId) {
+    if (albumId.isEmpty || !_coverAttempted.add(albumId)) return;
+    unawaited(
+      AppLog.instance.runWithErrorScope(() async {
+        try {
+          await _runtime.albumCache.refresh(albumId, _runtime.anonymous);
+          if (mounted) setState(() {});
+        } catch (_) {
+          // Fall back to the track cover already on screen.
+        }
+      }),
+    );
+  }
+
   Widget _trackTile(
     Track track, {
     required VoidCallback? play,
@@ -1436,137 +1522,246 @@ class _ListeningPageState extends State<ListeningPage>
     String positionLabel = '已听',
     String note = '',
     VoidCallback? editNote,
+    Widget? badge,
+    List<Widget>? actions,
+    Widget? trailing,
+    double coverSize = 42,
+    String? metaOverride,
   }) {
     AppLog.instance.trace(
       "lib/pages/listening_page.dart::_ListeningPageState._trackTile",
     );
 
-    final compact = MediaQuery.sizeOf(context).width < 320;
+    final palette = AppPalette.of(context);
     final epoch = _accountEpoch, key = _currentKey;
     final identity = accountIdentity ?? _runtime.player.libraryIdentity;
     final duration = track.duration;
     final progress = duration > 0
         ? (position / duration).clamp(0.0, 1.0).toDouble()
         : null;
-    return ListTile(
-      contentPadding: EdgeInsets.symmetric(
-        horizontal: compact ? 8 : 12,
-        vertical: 2,
-      ),
-      minTileHeight: 64,
-      minVerticalPadding: 4,
-      horizontalTitleGap: 12,
-      leading: compact ? null : CoverImage(uri: track.coverUrl, size: 48),
-      title: _itemTitle(track.title.isEmpty ? track.id : track.title),
-      subtitle: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          if (note.isNotEmpty)
-            Text(note, maxLines: 3, overflow: TextOverflow.ellipsis),
-          if (accountText.isNotEmpty) _accountCaption(accountText),
-          if (track.album.isNotEmpty) AdaptiveText(track.album),
-          AdaptiveText(
-            position > 0
-                ? '$positionLabel ${playbackTime(position)}${duration > 0 ? ' / ${playbackTime(duration)}' : ''}'
-                : playbackTime(duration),
-          ),
-          if (position > 0 && progress != null)
-            Padding(
-              padding: const EdgeInsets.only(top: 4),
-              child: LinearProgressIndicator(
-                value: progress,
-                minHeight: 2,
-                semanticsLabel: positionLabel,
-              ),
-            ),
-        ],
-      ),
+    // 设计稿只有一行副行：专辑 · 时长（或「更新至 第 N 集」）。
+    final meta =
+        metaOverride ??
+        [
+          if (track.album.isNotEmpty) track.album,
+          if (duration > 0) playbackTime(duration),
+        ].join(' · ');
+    final hasStatus = position > 0 && progress != null;
+    return InkWell(
       onTap: _acting || play == null
           ? null
           : () {
               AppLog.instance.trace(
                 "lib/pages/listening_page.dart::_ListeningPageState._trackTile.closure#1",
               );
-
               if (_active(epoch, key, identity)) play();
             },
-      trailing: PopupMenuButton<String>(
-        tooltip: '声音操作',
-        enabled: !_acting,
-        onSelected: (value) {
-          AppLog.instance.trace(
-            "lib/pages/listening_page.dart::_ListeningPageState._trackTile.closure#2",
-          );
-
-          if (!_active(epoch, key, identity)) return;
-          switch (value) {
-            case 'play':
-              play?.call();
-              break;
-            case 'queue':
-              _act(() {
-                AppLog.instance.trace(
-                  "lib/pages/listening_page.dart::_ListeningPageState._trackTile.closure#2.closure#1",
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(14, 9, 8, 9),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Builder(
+              builder: (context) {
+                final cached = track.albumId.isEmpty
+                    ? null
+                    : _runtime.albumCache[track.albumId];
+                if (track.albumId.isNotEmpty &&
+                    (cached == null || cached.album.coverUrl == null)) {
+                  _requestAlbumCover(track.albumId);
+                }
+                final cover = cached?.album.coverUrl ?? track.displayCoverUrl;
+                return AppCoverImage(
+                  uri: cover,
+                  localPath: cached?.coverPath,
+                  size: coverSize,
+                  borderRadius: BorderRadius.circular(8),
+                  fallback: Icon(
+                    Icons.graphic_eq_rounded,
+                    size: 18,
+                    color: palette.textFaint,
+                  ),
                 );
-                return _runtime.player.addToQueue(
-                  track,
-                  accountIdentity: accountIdentity,
-                );
-              });
-              break;
-            case 'next':
-              _act(() {
-                AppLog.instance.trace(
-                  "lib/pages/listening_page.dart::_ListeningPageState._trackTile.closure#2.closure#2",
-                );
-                return _runtime.player.playNext(
-                  track,
-                  accountIdentity: accountIdentity,
-                );
-              });
-              break;
-            case 'download':
-              _act(() {
-                AppLog.instance.trace(
-                  "lib/pages/listening_page.dart::_ListeningPageState._trackTile.closure#2.closure#3",
-                );
-                return requestDownloads(context, _runtime, [
-                  track,
-                ], accountIdentity: accountIdentity);
-              });
-              break;
-            case 'album':
-              _openAlbum(track.albumId, accountIdentity: accountIdentity);
-              break;
-            case 'remove':
-              remove?.call();
-              break;
-            case 'note':
-              editNote?.call();
-              break;
-          }
-        },
-        itemBuilder: (_) {
-          AppLog.instance.trace(
-            "lib/pages/listening_page.dart::_ListeningPageState._trackTile.closure#3",
-          );
-          return [
-            if (play != null)
-              const PopupMenuItem(value: 'play', child: Text('播放')),
-            const PopupMenuItem(value: 'queue', child: Text('加入播放队列')),
-            const PopupMenuItem(value: 'next', child: Text('下一集播放')),
-            const PopupMenuItem(value: 'download', child: Text('下载')),
-            if (track.albumId.isNotEmpty)
-              const PopupMenuItem(value: 'album', child: Text('查看专辑')),
-            if (editNote != null)
-              PopupMenuItem(
-                value: 'note',
-                child: Text(note.isEmpty ? '添加备注' : '编辑备注'),
+              },
+            ),
+            const SizedBox(width: 11),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (badge != null) ...[badge, const SizedBox(height: 4)],
+                  Text(
+                    track.title.isEmpty ? track.id : track.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      height: 1.3,
+                      fontWeight: FontWeight.w600,
+                      color: palette.textPrimary,
+                    ),
+                  ),
+                  if (meta.isNotEmpty) ...[
+                    const SizedBox(height: 3),
+                    Text(
+                      accountText.isEmpty ? meta : '$meta · $accountText',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 9.5,
+                        height: 1.35,
+                        color: palette.textFaint,
+                      ),
+                    ),
+                  ],
+                  if (note.isNotEmpty) ...[
+                    const SizedBox(height: 6),
+                    Container(
+                      padding: const EdgeInsets.fromLTRB(9, 6, 9, 6),
+                      decoration: BoxDecoration(
+                        color: palette.sunken,
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Text(
+                        note,
+                        maxLines: 3,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 10.5,
+                          height: 1.6,
+                          color: palette.textSecondary,
+                        ),
+                      ),
+                    ),
+                  ],
+                  if (actions != null && actions.isNotEmpty) ...[
+                    const SizedBox(height: 6),
+                    Row(children: actions),
+                  ],
+                ],
               ),
-            if (remove != null)
-              PopupMenuItem(value: 'remove', child: Text(removeLabel ?? '移除')),
-          ];
-        },
+            ),
+            if (hasStatus)
+              Padding(
+                padding: const EdgeInsets.only(left: 8, top: 1),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    Text(
+                      positionLabel == '已听'
+                          ? playbackTime(position)
+                          : '${playbackTime(position)}',
+                      style: TextStyle(
+                        fontSize: 9.5,
+                        height: 1.3,
+                        color: palette.accent,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      '${positionLabel} ${(progress * 100).round()}%',
+                      style: TextStyle(
+                        fontSize: 9,
+                        height: 1.3,
+                        color: palette.textFaint,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            if (trailing != null)
+              Padding(padding: const EdgeInsets.only(left: 8), child: trailing)
+            else
+              PopupMenuButton<String>(
+                tooltip: '声音操作',
+                padding: EdgeInsets.zero,
+                enabled: !_acting,
+                icon: SizedBox.square(
+                  dimension: 26,
+                  child: Center(
+                    child: AppIcon(
+                      'i-more',
+                      size: 16,
+                      color: palette.textFaint,
+                    ),
+                  ),
+                ),
+                onSelected: (value) {
+                  AppLog.instance.trace(
+                    "lib/pages/listening_page.dart::_ListeningPageState._trackTile.closure#2",
+                  );
+                  if (!_active(epoch, key, identity)) return;
+                  switch (value) {
+                    case 'play':
+                      play?.call();
+                      break;
+                    case 'queue':
+                      _act(() {
+                        return _runtime.player.addToQueue(
+                          track,
+                          accountIdentity: accountIdentity,
+                        );
+                      });
+                      break;
+                    case 'next':
+                      _act(() {
+                        return _runtime.player.playNext(
+                          track,
+                          accountIdentity: accountIdentity,
+                        );
+                      });
+                      break;
+                    case 'download':
+                      _act(() {
+                        return requestDownloads(context, _runtime, [
+                          track,
+                        ], accountIdentity: accountIdentity);
+                      });
+                      break;
+                    case 'album':
+                      _openAlbum(
+                        track.albumId,
+                        accountIdentity: accountIdentity,
+                      );
+                      break;
+                    case 'remove':
+                      remove?.call();
+                      break;
+                    case 'note':
+                      editNote?.call();
+                      break;
+                  }
+                },
+                itemBuilder: (_) {
+                  AppLog.instance.trace(
+                    "lib/pages/listening_page.dart::_ListeningPageState._trackTile.closure#3",
+                  );
+                  return [
+                    if (play != null)
+                      const PopupMenuItem(value: 'play', child: Text('播放')),
+                    const PopupMenuItem(value: 'queue', child: Text('加入播放队列')),
+                    const PopupMenuItem(value: 'next', child: Text('下一集播放')),
+                    const PopupMenuItem(value: 'download', child: Text('下载')),
+                    if (track.albumId.isNotEmpty)
+                      const PopupMenuItem(value: 'album', child: Text('查看专辑')),
+                    if (editNote != null)
+                      PopupMenuItem(
+                        value: 'note',
+                        child: Text(note.isEmpty ? '添加备注' : '编辑备注'),
+                      ),
+                    if (remove != null)
+                      PopupMenuItem(
+                        value: 'remove',
+                        child: Text(removeLabel ?? '移除'),
+                      ),
+                  ];
+                },
+              ),
+          ],
+        ),
       ),
     );
   }
@@ -1578,6 +1773,7 @@ class _ListeningPageState extends State<ListeningPage>
     Widget? footer,
     List<Widget> headers = const [],
     String emptyMessage = '暂无记录',
+    int scrollIndex = 0,
   }) {
     AppLog.instance.trace(
       "lib/pages/listening_page.dart::_ListeningPageState._dated",
@@ -1593,17 +1789,21 @@ class _ListeningPageState extends State<ListeningPage>
       }
       rows.add(item as Object);
     }
+    final scroll = _scrolls[scrollIndex];
     return RefreshIndicator(
       onRefresh: _refreshTab,
       child: AppScrollbar(
+        controller: scroll,
         child: CustomScrollView(
+          controller: scroll,
+          primary: false,
           physics: const AlwaysScrollableScrollPhysics(),
           slivers: [
             for (final header in headers) SliverToBoxAdapter(child: header),
             if (items.isEmpty && footer == null)
               SliverFillRemaining(
                 hasScrollBody: false,
-                child: _empty(emptyMessage),
+                child: _empty(emptyMessage, scrollable: false),
               ),
             SliverList.builder(
               itemCount: rows.length + (footer == null ? 0 : 1),
@@ -1614,14 +1814,36 @@ class _ListeningPageState extends State<ListeningPage>
 
                 if (index == rows.length) return footer!;
                 final row = rows[index];
+                final palette = AppPalette.of(context);
                 return row is String
                     ? Padding(
-                        padding: const EdgeInsets.fromLTRB(0, 12, 0, 4),
-                        child: AdaptiveText(
-                          row,
-                          style: AppType.caption(
-                            AppPalette.of(context),
-                          ).copyWith(fontSize: 12, fontWeight: FontWeight.w600),
+                        padding: const EdgeInsets.fromLTRB(16, 18, 16, 8),
+                        child: Row(
+                          children: [
+                            Container(
+                              width: 3,
+                              height: 12,
+                              decoration: BoxDecoration(
+                                color: palette.accent.withValues(alpha: .75),
+                                borderRadius: BorderRadius.circular(2),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Flexible(
+                              child: Text(
+                                row,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  height: 1.25,
+                                  fontWeight: FontWeight.w600,
+                                  letterSpacing: .1,
+                                  color: palette.textSecondary,
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                       )
                     : tile(row as T);
@@ -1728,7 +1950,39 @@ class _ListeningPageState extends State<ListeningPage>
         return _trackTile(
           row.track,
           accountIdentity: identity,
-          accountText: _ownerLabel(owners),
+          coverSize: 52,
+          badge: _Tagx(text: '有新更新', accent: true),
+          metaOverride: row.track.album.isEmpty
+              ? null
+              : '更新至 ${row.track.album}',
+          actions: [
+            _SoftPill(
+              label: '继续听',
+              onTap: () {
+                _act(() {
+                  return _runtime.player.playUpdates(
+                    visible.map((item) => item.track).toList(),
+                    row.track.id,
+                    accountIdentities: {
+                      for (final item in visible)
+                        item.track.id: _owners(0, item.track.id).first.identity,
+                    },
+                  );
+                });
+              },
+            ),
+            const SizedBox(width: 6),
+            _SoftPill(
+              label: '下载',
+              onTap: () {
+                _act(() {
+                  return requestDownloads(context, _runtime, [
+                    row.track,
+                  ], accountIdentity: identity);
+                });
+              },
+            ),
+          ],
           play: () {
             AppLog.instance.trace(
               "lib/pages/listening_page.dart::_ListeningPageState._updatesTab.closure#3.closure#1",
@@ -1777,6 +2031,7 @@ class _ListeningPageState extends State<ListeningPage>
       ],
       emptyMessage: _signedIn ? '暂无更新' : '登录后查看订阅更新',
       footer: _moreUpdates ? _moreButton(0, '加载更多更新', _loadUpdates) : null,
+      scrollIndex: 0,
     );
   }
 
@@ -1828,87 +2083,8 @@ class _ListeningPageState extends State<ListeningPage>
 
         final owners = _owners(1, row.album.id);
         final identity = owners.first.identity;
-        final accountText = _ownerLabel(owners);
-        return ListTile(
+        return InkWell(
           key: ValueKey('subscription-${row.album.id}'),
-          contentPadding: const EdgeInsets.symmetric(
-            horizontal: 12,
-            vertical: 4,
-          ),
-          leading: MediaQuery.sizeOf(context).width < 320
-              ? null
-              : CoverImage(uri: row.album.coverUrl, size: 48),
-          title: _itemTitle(row.album.title),
-          subtitle: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                row.latestTitle,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-              ),
-              if (accountText.isNotEmpty) _accountCaption(accountText),
-            ],
-          ),
-          trailing: PopupMenuButton<String>(
-            tooltip: '更多',
-            enabled: !_acting,
-            icon: row.unreadCount > 0
-                ? Badge(
-                    label: Text('${row.unreadCount}'),
-                    child: const Icon(Icons.more_vert),
-                  )
-                : const Icon(Icons.more_vert),
-            onSelected: (value) async {
-              AppLog.instance.trace(
-                "lib/pages/listening_page.dart::_ListeningPageState._subscriptionsTab.closure#3.closure#1",
-              );
-
-              if (!_active(epoch, key, identity)) return;
-              if (value == 'album') {
-                _openAlbum(row.album.id, accountIdentity: identity);
-                return;
-              }
-              final owner = value.substring('unsubscribe:'.length);
-              if (await showConfirmationDialog(
-                    context,
-                    Text('从${_accountLabel(owner)}取消订阅此专辑？'),
-                  ) &&
-                  _active(epoch, key, owner)) {
-                await _act(() {
-                  AppLog.instance.trace(
-                    "lib/pages/listening_page.dart::_ListeningPageState._subscriptionsTab.closure#3.closure#1.closure#1",
-                  );
-
-                  return _changeLibrary(owner, (api) {
-                    AppLog.instance.trace(
-                      "lib/pages/listening_page.dart::_ListeningPageState._subscriptionsTab.closure#3.closure#1.closure#1.closure#1",
-                    );
-
-                    return api.setSubscribed(row.album.id, subscribed: false);
-                  });
-                });
-              }
-            },
-            itemBuilder: (_) {
-              AppLog.instance.trace(
-                "lib/pages/listening_page.dart::_ListeningPageState._subscriptionsTab.closure#3.closure#2",
-              );
-
-              return [
-                const PopupMenuItem(value: 'album', child: Text('查看专辑')),
-                for (final owner in owners)
-                  PopupMenuItem(
-                    value: 'unsubscribe:${owner.identity}',
-                    child: Text(
-                      owners.length == 1
-                          ? '取消订阅'
-                          : '取消订阅 · ${_accountLabel(owner.identity)}',
-                    ),
-                  ),
-              ];
-            },
-          ),
           onTap: () {
             AppLog.instance.trace(
               "lib/pages/listening_page.dart::_ListeningPageState._subscriptionsTab.closure#3.closure#3",
@@ -1917,6 +2093,106 @@ class _ListeningPageState extends State<ListeningPage>
             if (_active(epoch, key, identity))
               _openAlbum(row.album.id, accountIdentity: identity);
           },
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(14, 8, 8, 8),
+            child: Row(
+              children: [
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(9),
+                  child: CoverImage(uri: row.album.coverUrl, size: 46),
+                ),
+                const SizedBox(width: 11),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        row.album.title.isEmpty
+                            ? row.album.id
+                            : row.album.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          height: 1.3,
+                          fontWeight: FontWeight.w600,
+                          color: AppPalette.of(context).textPrimary,
+                        ),
+                      ),
+                      const SizedBox(height: 3),
+                      Text(
+                        [
+                          if (row.album.artist.isNotEmpty) row.album.artist,
+                          if (row.unreadCount > 0)
+                            '已更新 ${row.unreadCount} 集'
+                          else if (row.latestTitle.isNotEmpty)
+                            row.latestTitle
+                          else
+                            '已完结',
+                        ].join(' · '),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 10,
+                          height: 1.35,
+                          color: AppPalette.of(context).textFaint,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                PopupMenuButton<String>(
+                  tooltip: '订阅操作',
+                  enabled: !_acting,
+                  padding: EdgeInsets.zero,
+                  position: PopupMenuPosition.under,
+                  child: _SoftPill(label: '已订阅'),
+                  onSelected: (value) async {
+                    AppLog.instance.trace(
+                      "lib/pages/listening_page.dart::_ListeningPageState._subscriptionsTab.closure#3.closure#1",
+                    );
+
+                    if (!_active(epoch, key, identity)) return;
+                    if (value == 'album') {
+                      _openAlbum(row.album.id, accountIdentity: identity);
+                      return;
+                    }
+                    final owner = value.substring('unsubscribe:'.length);
+                    if (await showConfirmationDialog(
+                          context,
+                          Text('从${_accountLabel(owner)}取消订阅此专辑？'),
+                        ) &&
+                        _active(epoch, key, owner)) {
+                      await _act(() {
+                        return _changeLibrary(owner, (api) {
+                          return api.setSubscribed(
+                            row.album.id,
+                            subscribed: false,
+                          );
+                        });
+                      });
+                    }
+                  },
+                  itemBuilder: (_) {
+                    return [
+                      const PopupMenuItem(value: 'album', child: Text('查看专辑')),
+                      for (final owner in owners)
+                        PopupMenuItem(
+                          value: 'unsubscribe:${owner.identity}',
+                          child: Text(
+                            owners.length == 1
+                                ? '取消订阅'
+                                : '取消订阅 · ${_accountLabel(owner.identity)}',
+                          ),
+                        ),
+                    ];
+                  },
+                ),
+              ],
+            ),
+          ),
         );
       },
       headers: [
@@ -1933,6 +2209,7 @@ class _ListeningPageState extends State<ListeningPage>
       footer: _moreSubscriptions
           ? _moreButton(1, '加载更多订阅', _loadSubscriptions)
           : null,
+      scrollIndex: 1,
     );
   }
 
@@ -1998,6 +2275,7 @@ class _ListeningPageState extends State<ListeningPage>
           : _query.isEmpty
           ? '暂无云历史记录'
           : '没有匹配的历史记录',
+      scrollIndex: 2,
     );
   }
 
@@ -2008,7 +2286,10 @@ class _ListeningPageState extends State<ListeningPage>
 
     final items = _favorites.where(_matches).toList();
     return AppScrollbar(
+      controller: _scrolls[3],
       child: ListView.builder(
+        controller: _scrolls[3],
+        primary: false,
         itemCount: items.length + 2 + (_moreFavorites ? 1 : 0),
         itemBuilder: (_, index) {
           AppLog.instance.trace(
@@ -2025,6 +2306,7 @@ class _ListeningPageState extends State<ListeningPage>
 
                   _loadFavorites(reset: true);
                 }),
+                _favoritesHeader(items),
                 if (_signedIn && _query.isNotEmpty)
                   _favoriteSearchStatus(items.length),
               ],
@@ -2053,6 +2335,22 @@ class _ListeningPageState extends State<ListeningPage>
             track,
             accountIdentity: identity,
             accountText: _ownerLabel(owners),
+            trailing: SizedBox(
+              width: 30,
+              height: 30,
+              child: IconButton(
+                tooltip: '取消收藏',
+                padding: EdgeInsets.zero,
+                onPressed: _acting
+                    ? null
+                    : () => _removeFavorite(track, owners),
+                icon: AppIcon(
+                  'i-heart',
+                  size: 18,
+                  color: AppPalette.of(context).accent,
+                ),
+              ),
+            ),
             play: () {
               AppLog.instance.trace(
                 "lib/pages/listening_page.dart::_ListeningPageState._favoritesTab.closure#1.closure#2",
@@ -2090,17 +2388,39 @@ class _ListeningPageState extends State<ListeningPage>
     );
   }
 
-  Widget _accountCaption(String text) {
-    AppLog.instance.trace(
-      "lib/pages/listening_page.dart::_ListeningPageState._accountCaption",
-    );
-
-    return Text(
-      text,
-      maxLines: 1,
-      overflow: TextOverflow.ellipsis,
-      style: Theme.of(context).textTheme.bodySmall
-          ?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
+  /// 收藏顶部先说明「这是谁的收藏」，多账号下不能省。
+  Widget _favoritesHeader(List<Track> items) {
+    final palette = AppPalette.of(context);
+    final albums = items
+        .map((track) => track.albumId)
+        .where((id) => id.isNotEmpty)
+        .toSet()
+        .length;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(14, 2, 14, 6),
+      child: Row(
+        children: [
+          _Tagx(text: '声音 ${items.length}'),
+          const SizedBox(width: 6),
+          _Tagx(text: '专辑 $albums'),
+          const Spacer(),
+          if (_signedIn)
+            Row(
+              children: [
+                Text(
+                  '主账号 ${_accountLabel(_currentKey)}',
+                  style: TextStyle(
+                    fontSize: 9.5,
+                    height: 1.2,
+                    color: palette.textFaint,
+                  ),
+                ),
+                const SizedBox(width: 4),
+                AppIcon('i-user', size: 14, color: palette.textFaint),
+              ],
+            ),
+        ],
+      ),
     );
   }
 
@@ -2209,6 +2529,7 @@ class _ListeningPageState extends State<ListeningPage>
         );
       },
       emptyMessage: _query.isEmpty ? '暂无书签' : '没有匹配的书签',
+      scrollIndex: 4,
     );
   }
 
@@ -2253,34 +2574,37 @@ class _ListeningPageState extends State<ListeningPage>
     AppLog.instance.trace(
       "lib/pages/listening_page.dart::_ListeningPageState._libraryHeader",
     );
+    final palette = AppPalette.of(context);
+    // v7 第05屏：nav 无标题，右侧 iconbtn（下载/搜索/设置）。
     return AppTopBar(
       title: '书架',
       automaticallyImplyLeading: false,
       actions: [
-        // Download and settings stay reachable here: on phones this bar is the
-        // only entry point to them.
         if (widget.onOpenDownloads != null)
           IconButton(
             key: const ValueKey('bookshelfDownloads'),
             tooltip: '下载',
             onPressed: widget.onOpenDownloads,
-            icon: const Icon(Icons.download_outlined, size: 20),
+            icon: AppIcon('i-dl', size: 20, color: palette.textPrimary),
           ),
         IconButton(
           key: const ValueKey('bookshelfSearch'),
           tooltip: '搜索',
           onPressed: _toggleSearch,
-          icon: Icon(
-            _searchVisible ? Icons.search_off_rounded : Icons.search_rounded,
-            size: 20,
-          ),
+          icon: _searchVisible
+              ? Icon(
+                  Icons.search_off_rounded,
+                  size: 20,
+                  color: palette.textPrimary,
+                )
+              : AppIcon('i-search', size: 20, color: palette.textPrimary),
         ),
         if (widget.onOpenSettings != null)
           IconButton(
             key: const ValueKey('bookshelfSettings'),
             tooltip: '设置',
             onPressed: widget.onOpenSettings,
-            icon: const Icon(Icons.settings_outlined, size: 20),
+            icon: AppIcon('i-settings', size: 20, color: palette.textPrimary),
           ),
       ],
     );
@@ -2290,24 +2614,40 @@ class _ListeningPageState extends State<ListeningPage>
     AppLog.instance.trace(
       "lib/pages/listening_page.dart::_ListeningPageState._toggleSearch",
     );
-
-    final visible = !_searchVisible;
-    setState(() {
-      AppLog.instance.trace(
-        "lib/pages/listening_page.dart::_ListeningPageState._toggleSearch.closure#1",
-      );
-      _searchVisible = visible;
-    });
-    if (!visible && _search.text.isNotEmpty) {
-      _search.clear();
-      _searchChanged();
+    if (_searchVisible) {
+      _closeSearch();
+      return;
     }
+    setState(() {
+      _searchVisible = true;
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _searchVisible) _searchFocus.requestFocus();
+    });
+  }
+
+  /// 收起搜索框时同时清空关键字并取消焦点，避免出现“搜索框已关闭但列表仍在筛选”。
+  void _closeSearch() {
+    AppLog.instance.trace(
+      "lib/pages/listening_page.dart::_ListeningPageState._closeSearch",
+    );
+    final hadQuery = _search.text.isNotEmpty;
+    _searchFocus.unfocus();
+    if (_search.text.isNotEmpty) _search.clear();
+    if (_searchVisible) {
+      setState(() {
+        _searchVisible = false;
+      });
+    }
+    if (hadQuery) _searchChanged();
   }
 
   Widget _searchBar() {
     AppLog.instance.trace(
       "lib/pages/listening_page.dart::_ListeningPageState._searchBar",
     );
+    final palette = AppPalette.of(context);
+    // v7 第05屏：34 高、浅灰底、10 圆角，五个 Tab 下都在。
     return Padding(
       padding: const EdgeInsets.fromLTRB(
         AppMetric.pageHorizontal,
@@ -2315,18 +2655,82 @@ class _ListeningPageState extends State<ListeningPage>
         AppMetric.pageHorizontal,
         8,
       ),
-      child: AppSearchField(
-        controller: _search,
-        hintText: '搜索听过的声音',
-        autofocus: true,
-        onChanged: (_) {
-          AppLog.instance.trace(
-            "lib/pages/listening_page.dart::_ListeningPageState._searchBar.closure#1",
-          );
-          _searchChanged();
-        },
+      child: Container(
+        height: 34,
+        padding: const EdgeInsets.symmetric(horizontal: 11),
+        decoration: BoxDecoration(
+          color: palette.sunken,
+          borderRadius: BorderRadius.circular(10),
+        ),
+        child: Row(
+          children: [
+            AppIcon('i-search', size: 16, color: palette.textFaint),
+            const SizedBox(width: 7),
+            Expanded(
+              child: TextField(
+                controller: _search,
+                focusNode: _searchFocus,
+                textAlignVertical: TextAlignVertical.center,
+                style: TextStyle(
+                  fontSize: 11.5,
+                  height: 1.3,
+                  color: palette.textPrimary,
+                ),
+                decoration: InputDecoration(
+                  isDense: true,
+                  isCollapsed: true,
+                  filled: false,
+                  constraints: const BoxConstraints(),
+                  border: InputBorder.none,
+                  enabledBorder: InputBorder.none,
+                  focusedBorder: InputBorder.none,
+                  disabledBorder: InputBorder.none,
+                  contentPadding: EdgeInsets.zero,
+                  hintText: _searchHint(),
+                  hintStyle: TextStyle(
+                    fontSize: 11.5,
+                    height: 1.3,
+                    color: palette.textFaint,
+                  ),
+                ),
+                onChanged: (_) => _searchChanged(),
+              ),
+            ),
+            if (_search.text.isNotEmpty)
+              GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () {
+                  _search.clear();
+                  _searchChanged();
+                },
+                child: Padding(
+                  padding: const EdgeInsets.only(left: 6),
+                  child: Icon(
+                    Icons.close_rounded,
+                    size: 15,
+                    color: palette.textFaint,
+                  ),
+                ),
+              ),
+          ],
+        ),
       ),
     );
+  }
+
+  String _searchHint() {
+    switch (_tabs.index) {
+      case 1:
+        return '搜索订阅';
+      case 2:
+        return '搜索听过的声音';
+      case 3:
+        return '搜索收藏';
+      case 4:
+        return '搜索书签';
+      default:
+        return '搜索更新';
+    }
   }
 
   void _openAccount() {
@@ -2388,22 +2792,178 @@ class _ListeningPageState extends State<ListeningPage>
     );
   }
 
-  /// The signed-out state: what the shelf becomes once the account is linked.
+  /// v7 第05屏登录态：白卡 + 44 图标 + 一句能做什么，下面三行「不登录也能用」。
   Widget _signedOutState() {
     AppLog.instance.trace(
       "lib/pages/listening_page.dart::_ListeningPageState._signedOutState",
     );
 
+    final palette = AppPalette.of(context);
     final discover = widget.onOpenDiscover;
-    return AppEmptyState(
-      icon: Icons.headphones_rounded,
-      title: '登录后同步你的听单',
-      description: '订阅、收藏、播放进度与书签会跟随账号同步。\n换设备后不必重新找内容。',
-      primaryLabel: '登录/注册',
-      onPrimary: _openAccount,
-      secondaryLabel: discover == null ? null : '先随便听听',
-      onSecondary: discover,
-      hints: const ['不登录也能搜索、播放和下载', '支持多个账号分别保存听单', '登录后可查看云端收听历史'],
+    Widget capability(String icon, String label, String value) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        child: Row(
+          children: [
+            Container(
+              width: 26,
+              height: 26,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: palette.sunken,
+                borderRadius: BorderRadius.circular(7),
+              ),
+              child: AppIcon(icon, size: 15, color: palette.textSecondary),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                label,
+                style: TextStyle(
+                  fontSize: 11.5,
+                  height: 1.4,
+                  color: palette.textPrimary,
+                ),
+              ),
+            ),
+            Text(
+              value,
+              style: TextStyle(
+                fontSize: 9.5,
+                height: 1.2,
+                color: value == '需登录'
+                    ? palette.textFaint
+                    : palette.textSecondary,
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    // 不能返回 ListView：外层 SliverFillRemaining(hasScrollBody: false) 会
+    // 请求子项固有高度，嵌套 Viewport 会直接抛异常导致启动崩溃。
+    return Padding(
+      key: const ValueKey('signedOutShelf'),
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 90),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            padding: const EdgeInsets.fromLTRB(20, 22, 20, 14),
+            decoration: BoxDecoration(
+              color: palette.surface,
+              borderRadius: BorderRadius.circular(13),
+              border: Border.all(color: palette.hairline),
+            ),
+            child: Column(
+              children: [
+                Container(
+                  width: 44,
+                  height: 44,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: palette.sunken,
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: AppIcon(
+                    'i-shelf',
+                    size: 20,
+                    color: palette.textSecondary,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  '登录后同步听单',
+                  style: TextStyle(
+                    fontSize: 15,
+                    height: 1.3,
+                    fontWeight: FontWeight.w600,
+                    color: palette.textPrimary,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  '支持多个账号分别保存听单\n登录后还能拉取云端收听历史',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontSize: 10.5,
+                    height: 1.85,
+                    color: palette.textFaint,
+                  ),
+                ),
+                const SizedBox(height: 14),
+                SizedBox(
+                  width: double.infinity,
+                  height: 44,
+                  child: FilledButton(
+                    onPressed: _openAccount,
+                    style: FilledButton.styleFrom(
+                      backgroundColor: palette.accent,
+                      foregroundColor: palette.onAccent,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(11),
+                      ),
+                      textStyle: const TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    child: const Text('登录 / 注册'),
+                  ),
+                ),
+                const SizedBox(height: 4),
+                TextButton(
+                  onPressed: discover,
+                  style: TextButton.styleFrom(
+                    foregroundColor: palette.textSecondary,
+                    textStyle: const TextStyle(fontSize: 11),
+                  ),
+                  child: const Text('先随便听听 ›'),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 22),
+          Text(
+            '不登录也能用',
+            style: TextStyle(
+              fontSize: 10.5,
+              height: 1.2,
+              fontWeight: FontWeight.w600,
+              color: palette.textFaint,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Container(
+            decoration: BoxDecoration(
+              color: palette.surface,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: palette.hairline),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: Column(
+              children: [
+                capability('i-search', '搜索与浏览全部内容', '可用'),
+                Divider(height: 1, color: palette.hairline, indent: 48),
+                capability('i-dl', '免费内容不需要账号', '可用'),
+                Divider(height: 1, color: palette.hairline, indent: 48),
+                capability('i-heart', '收藏、订阅与跨设备同步', '需登录'),
+              ],
+            ),
+          ),
+          const SizedBox(height: 18),
+          Text(
+            '账号只影响同步与收藏；本地播放、下载、书签都不需要登录。',
+            style: TextStyle(
+              fontSize: 10,
+              height: 1.8,
+              color: palette.textFaint,
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -2422,51 +2982,107 @@ class _ListeningPageState extends State<ListeningPage>
       "lib/pages/listening_page.dart::_ListeningPageState.build",
     );
 
-    return Column(
-      children: [
-        _libraryHeader(),
-        if (_searchVisible) _searchBar(),
-        Padding(
-          padding: const EdgeInsets.symmetric(
-            horizontal: AppMetric.pageHorizontal,
+    return PopScope(
+      canPop: !_searchVisible,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && _searchVisible) _closeSearch();
+      },
+      child: Column(
+        children: [
+          _libraryHeader(),
+          AnimatedSize(
+            duration: const Duration(milliseconds: 180),
+            curve: Curves.easeOutCubic,
+            alignment: Alignment.topCenter,
+            child: _searchVisible
+                ? _searchBar()
+                : const SizedBox(width: double.infinity, height: 0),
           ),
-          child: AnimatedBuilder(
+          AnimatedBuilder(
             animation: _tabs.animation ?? _tabs,
             builder: (context, _) {
               AppLog.instance.trace(
                 "lib/pages/listening_page.dart::_ListeningPageState.build.closure#1",
               );
-              return AppSegmentedTabs(
+              final palette = AppPalette.of(context);
+              final selected = _selectedTab;
+              const labels = ['听更新', '订阅', '历史', '收藏', '书签'];
+              // v7 第05屏：五等分文字 Tab，12.5/当前 600 墨、其余 ink3，底边 1px。
+              return Container(
                 key: const ValueKey('listeningContentTabs'),
-                padding: EdgeInsets.zero,
-                labels: const ['听更新', '订阅', '历史', '收藏', '书签'],
-                progress: _tabs.animation?.value ?? _tabs.index.toDouble(),
-                selected: (_tabs.animation?.value ?? _tabs.index.toDouble())
-                    .round(),
-                onSelected: (index) {
-                  AppLog.instance.trace(
-                    "lib/pages/listening_page.dart::_ListeningPageState.build.closure#1.closure#1",
-                  );
-                  _tabs.animateTo(index);
-                },
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                decoration: BoxDecoration(
+                  border: Border(bottom: BorderSide(color: palette.hairline)),
+                ),
+                child: Row(
+                  children: [
+                    for (var i = 0; i < labels.length; i++)
+                      Expanded(
+                        child: InkWell(
+                          onTap: () {
+                            AppLog.instance.trace(
+                              "lib/pages/listening_page.dart::_ListeningPageState.build.closure#1.closure#1",
+                            );
+                            _switchTab(i);
+                          },
+                          child: Padding(
+                            padding: const EdgeInsets.only(top: 9, bottom: 10),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  labels[i],
+                                  textAlign: TextAlign.center,
+                                  maxLines: 1,
+                                  style: TextStyle(
+                                    fontSize: 12.5,
+                                    height: 1.25,
+                                    fontWeight: selected == i
+                                        ? FontWeight.w600
+                                        : FontWeight.w400,
+                                    color: selected == i
+                                        ? palette.textPrimary
+                                        : palette.textFaint,
+                                  ),
+                                ),
+                                const SizedBox(height: 6),
+                                // 当前 Tab 的 20×2 朱砂下划线，压在 1px 分隔线上。
+                                Container(
+                                  width: 20,
+                                  height: 2,
+                                  decoration: BoxDecoration(
+                                    color: selected == i
+                                        ? palette.accent
+                                        : Colors.transparent,
+                                    borderRadius: BorderRadius.circular(1),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
               );
             },
           ),
-        ),
-        if (_acting) const LinearProgressIndicator(),
-        Expanded(
-          child: TabBarView(
-            controller: _tabs,
-            children: [
-              _updatesTab(),
-              _subscriptionsTab(),
-              _historyTab(),
-              _favoritesTab(),
-              _bookmarksTab(),
-            ],
+          if (_acting) const LinearProgressIndicator(),
+          Expanded(
+            child: PageView(
+              controller: _tabPager,
+              onPageChanged: _onTabPageChanged,
+              children: [
+                _updatesTab(),
+                _subscriptionsTab(),
+                _historyTab(),
+                _favoritesTab(),
+                _bookmarksTab(),
+              ],
+            ),
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 
@@ -2478,11 +3094,16 @@ class _ListeningPageState extends State<ListeningPage>
 
     ++_accountEpoch;
     _favoriteSearchTimer?.cancel();
+    _historyRefreshTimer?.cancel();
     for (final cancelled in _cancelled) {
       cancelled?.complete();
     }
     _tabs.removeListener(_searchTabChanged);
     _tabs.dispose();
+    _tabPager.dispose();
+    for (final scroll in _scrolls) {
+      scroll.dispose();
+    }
     _runtime.removeListener(_runtimeChanged);
     _search.dispose();
     super.dispose();
@@ -2526,4 +3147,68 @@ class _ListeningAccount {
   List<SubscriptionItem> subscriptions = [];
   List<Map<String, dynamic>> history = [];
   List<Track> favorites = [];
+}
+
+/// v7 `.pill.soft`：26dp、全圆角、浅灰底，只做状态与就地动作。
+class _SoftPill extends StatelessWidget {
+  const _SoftPill({required this.label, this.onTap});
+
+  final String label;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
+    return Material(
+      color: palette.sunken,
+      borderRadius: BorderRadius.circular(999),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(999),
+        child: Container(
+          height: 26,
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          alignment: Alignment.center,
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 10,
+              height: 1.2,
+              fontWeight: FontWeight.w500,
+              color: palette.textSecondary,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// v7 `.tagx`：8.5 号、4dp 圆角小标签，只用于「N 集更新 / 已完结」这类事实。
+class _Tagx extends StatelessWidget {
+  const _Tagx({required this.text, this.accent = false});
+
+  final String text;
+  final bool accent;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      decoration: BoxDecoration(
+        color: accent ? palette.accentSoft : palette.sunken,
+        borderRadius: BorderRadius.circular(4),
+      ),
+      child: Text(
+        text,
+        style: TextStyle(
+          fontSize: 8.5,
+          height: 1.2,
+          fontWeight: FontWeight.w500,
+          color: accent ? palette.accent : palette.textSecondary,
+        ),
+      ),
+    );
+  }
 }

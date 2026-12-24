@@ -1,7 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 import 'package:uuid/uuid.dart';
 
@@ -13,6 +12,7 @@ import 'audio_cache.dart';
 import 'download_paths.dart';
 import 'file_paths.dart';
 import 'download_service.dart';
+import 'media_hash.dart';
 import 'media_processor.dart';
 
 /// Downloads and the player retain the same cache object; neither opens a CDN
@@ -136,7 +136,7 @@ class MediaPipeline {
 
       await control.checkpoint();
       final directory = _cacheDirectory(task);
-      final source = await _verifiedSource(directory, task);
+      final source = await _verifiedSource(directory, task, control);
       if (source == null)
         throw const XmlyException('source_missing', '源缓存已失效，请重新获取音频');
       await control.checkpoint();
@@ -154,7 +154,7 @@ class MediaPipeline {
       var completed = false;
       var failed = false;
       try {
-        final result = await _process(task, source, control);
+        final result = await _process(task, source.$1, source.$2, control);
         completed = true;
         return result;
       } catch (_) {
@@ -186,6 +186,7 @@ class MediaPipeline {
   Future<String> _process(
     DownloadTask task,
     String source,
+    String sourceDigest,
     DownloadControl control,
   ) async {
     AppLog.instance.trace(
@@ -195,6 +196,7 @@ class MediaPipeline {
     await control.processing();
     final result = await processor.process(
       sourcePath: source,
+      sourceDigest: sourceDigest,
       task: task,
       checkpoint: control.checkpoint,
     );
@@ -272,7 +274,7 @@ class MediaPipeline {
       var completed = false;
       var failed = false;
       try {
-        var source = await _verifiedSource(directory, task);
+        var source = await _verifiedSource(directory, task, control);
         if (source == null) {
           // Cache cooldowns and queued account refreshes may not checkpoint until
           // they finish. A stop reaches the finally block, which drains the cache.
@@ -302,10 +304,13 @@ class MediaPipeline {
             'assemble-${const Uuid().v4()}.$extension',
           );
           await cache.assemble(temporary);
-          source = p.join(directory, 'source.$extension');
-          await paths.commit(temporary, source, overwrite: true);
-          final digest = (await sha256.bind(File(source).openRead()).single)
-              .toString();
+          final sourcePath = p.join(directory, 'source.$extension');
+          await paths.commit(temporary, sourcePath, overwrite: true);
+          final digest = await MediaHash.file(
+            sourcePath,
+            checkpoint: control.checkpoint,
+          );
+          source = (sourcePath, digest);
           final manifest = File(
             p.join(directory, 'source-${const Uuid().v4()}.json'),
           );
@@ -325,7 +330,7 @@ class MediaPipeline {
             overwrite: true,
           );
         }
-        final result = await _process(task, source, control);
+        final result = await _process(task, source.$1, source.$2, control);
         completed = true;
         return result;
       } catch (_) {
@@ -353,7 +358,11 @@ class MediaPipeline {
     });
   }
 
-  Future<String?> _verifiedSource(String directory, DownloadTask task) async {
+  Future<(String, String)?> _verifiedSource(
+    String directory,
+    DownloadTask task,
+    DownloadControl control,
+  ) async {
     AppLog.instance.trace(
       "lib/services/media_pipeline.dart::MediaPipeline._verifiedSource",
     );
@@ -378,8 +387,13 @@ class MediaPipeline {
         return null;
       final source = File(p.join(directory, 'source.$extension'));
       if (!await source.exists()) return null;
-      final digest = (await sha256.bind(source.openRead()).single).toString();
-      return digest == data['sha256'] ? source.path : null;
+      final digest = await MediaHash.file(
+        source.path,
+        checkpoint: control.checkpoint,
+      );
+      return digest == data['sha256'] ? (source.path, digest) : null;
+    } on DownloadStopped {
+      rethrow;
     } catch (_) {
       return null;
     }
@@ -417,14 +431,16 @@ class MediaPipeline {
     }
     final directory = _cacheDirectory(task);
     final cache = _caches[task.id];
+    final cacheDirectory = cache?.directory ?? directory;
     if (cache != null) {
       await cache.deleteRegenerable();
-    } else if (await Directory(directory).exists()) {
-      await Directory(directory).delete(recursive: true);
+    } else if (await Directory(cacheDirectory).exists()) {
+      await Directory(cacheDirectory).delete(recursive: true);
     }
     _caches.remove(task.id);
     _directories.remove(task.id);
     _finished.remove(task.id);
+    await _pruneEmptyCacheParents(cacheDirectory);
   }
 
   Future<void> _discardFinished(String id) async {
@@ -433,7 +449,7 @@ class MediaPipeline {
     );
 
     final cache = _caches.remove(id);
-    final directory = _directories[id];
+    final directory = _directories[id] ?? cache?.directory;
     try {
       if (cache != null) {
         await cache.deleteRegenerable();
@@ -442,9 +458,36 @@ class MediaPipeline {
       }
       _finished.remove(id);
       _directories.remove(id);
+      await _pruneEmptyCacheParents(directory);
     } on FileSystemException catch (error, stack) {
       _cleanupFailure(id, error, stack, primaryFailed: true);
       // Keep the cleanup target for a later release/close; never delete final output.
+    }
+  }
+
+  /// Removes now-empty track, account and cache-root folders after a task's
+  /// cache directory is deleted. Only empty directories are removed, ending at
+  /// [.xmly-cache], so other tasks' caches stay untouched.
+  Future<void> _pruneEmptyCacheParents(String? taskDirectory) async {
+    if (taskDirectory == null) return;
+    var directory = p.dirname(taskDirectory);
+    for (var depth = 0; depth < 4; depth++) {
+      final isRoot = p.basename(directory) == '.xmly-cache';
+      try {
+        final folder = Directory(directory);
+        if (!await folder.exists()) {
+          if (isRoot) return;
+        } else {
+          if (!await folder.list(followLinks: false).isEmpty) return;
+          await folder.delete();
+          if (isRoot) return;
+        }
+      } catch (_) {
+        return;
+      }
+      final parent = p.dirname(directory);
+      if (parent == directory) return;
+      directory = parent;
     }
   }
 

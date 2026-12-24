@@ -4,10 +4,11 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import '../api/xmly_anchor.dart' show AnchorProfile;
+import '../api/xmly_client.dart' show XmlyClient;
 import '../api/xmly_discovery.dart';
-import '../api/xmly_experience.dart';
 import '../common/theme.dart';
 import '../common/widgets/app_top_bar.dart';
+import '../common/widgets/app_icon.dart';
 import '../common/widgets/app_tab_button.dart';
 import '../common/widgets/content_paging.dart';
 import '../common/widgets/local_panel.dart';
@@ -16,7 +17,6 @@ import '../services/app_log.dart';
 import '../services/app_runtime.dart';
 import 'anchor_page.dart';
 import 'catalogue_page.dart';
-import 'home_album_section.dart';
 
 void _recordFailure(Object error, StackTrace stack) {
   AppLog.instance.trace('lib/pages/discovery_browse_page.dart::_recordFailure');
@@ -90,7 +90,12 @@ class _BrowseScroll extends StatelessWidget {
             physics: const AlwaysScrollableScrollPhysics(),
             slivers: [
               SliverPadding(
-                padding: EdgeInsets.fromLTRB(inset, 12, inset, AppMetric.dockClearance),
+                padding: EdgeInsets.fromLTRB(
+                  inset,
+                  12,
+                  inset,
+                  AppMetric.dockClearance,
+                ),
                 sliver: SliverMainAxisGroup(slivers: slivers),
               ),
             ],
@@ -349,41 +354,34 @@ class _DiscoveryCategoriesViewState extends State<DiscoveryCategoriesView> {
               ],
             ),
           ),
-        if (_group != null) ...[
+        if (_group != null)
           _heading(
             context,
-            _group!.title,
-            trailing: IconButton(
-              tooltip: '刷新分类',
-              onPressed: _busy
-                  ? null
-                  : () {
-                      AppLog.instance.trace(
-                        'lib/pages/discovery_browse_page.dart::_DiscoveryCategoriesViewState.build.closure#3',
-                      );
-                      _load(page: channels?.page ?? 1);
-                    },
-              icon: const Icon(Icons.refresh_rounded),
+            '${_group!.title}精选',
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  Icons.auto_awesome_outlined,
+                  size: 16,
+                  color: AppPalette.of(context).accent,
+                ),
+                const SizedBox(width: 4),
+                IconButton(
+                  tooltip: '刷新分类',
+                  onPressed: _busy
+                      ? null
+                      : () {
+                          AppLog.instance.trace(
+                            'lib/pages/discovery_browse_page.dart::_DiscoveryCategoriesViewState.build.closure#3',
+                          );
+                          _load(page: channels?.page ?? 1);
+                        },
+                  icon: const Icon(Icons.refresh_rounded),
+                ),
+              ],
             ),
           ),
-          SliverToBoxAdapter(
-            child: Align(
-              alignment: Alignment.centerLeft,
-              child: FilledButton.tonalIcon(
-                onPressed: () {
-                  AppLog.instance.trace(
-                    'lib/pages/discovery_browse_page.dart::_DiscoveryCategoriesViewState.build.closure#4',
-                  );
-                  _open(null);
-                },
-                icon: const Icon(Icons.auto_awesome_outlined),
-                label: Text('${_group!.title}精选'),
-                style: FilledButton.styleFrom(minimumSize: const Size(48, 48)),
-              ),
-            ),
-          ),
-          const SliverToBoxAdapter(child: SizedBox(height: 16)),
-        ],
         if (_error != null)
           _notice(
             _error!,
@@ -397,73 +395,65 @@ class _DiscoveryCategoriesViewState extends State<DiscoveryCategoriesView> {
                   },
           ),
         if (channels != null && channels.items.isNotEmpty)
-          SliverLayoutBuilder(
-            builder: (context, constraints) {
-              AppLog.instance.trace(
-                'lib/pages/discovery_browse_page.dart::_DiscoveryCategoriesViewState.build.closure#6',
-              );
-              final scale = math.max(
-                1.0,
-                MediaQuery.textScalerOf(context).scale(14) / 14,
-              );
-              final columns = math.max(
-                1,
-                ((constraints.crossAxisExtent + 12) / (164 * scale + 12))
-                    .floor(),
-              );
-              return SliverGrid.builder(
-                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                  crossAxisCount: columns,
-                  crossAxisSpacing: 12,
-                  mainAxisSpacing: 12,
-                  mainAxisExtent: math.max(80, 60 * scale),
-                ),
-                itemCount: channels.items.length,
-                itemBuilder: (context, index) {
-                  AppLog.instance.trace(
-                    'lib/pages/discovery_browse_page.dart::_DiscoveryCategoriesViewState.build.closure#6.closure#1',
-                  );
-                  final channel = channels.items[index];
-                  return Material(
-                    color: Theme.of(context).colorScheme.surfaceContainerLow,
-                    borderRadius: BorderRadius.circular(18),
-                    clipBehavior: Clip.antiAlias,
-                    child: InkWell(
-                      onTap: () {
-                        AppLog.instance.trace(
-                          'lib/pages/discovery_browse_page.dart::_DiscoveryCategoriesViewState.build.closure#6.closure#1.closure#1',
-                        );
-                        _open(channel);
-                      },
-                      child: Padding(
-                        padding: const EdgeInsets.all(12),
-                        child: Row(
-                          children: [
-                            if (channel.coverUrl != null) ...[
-                              ClipRRect(
-                                borderRadius: BorderRadius.circular(10),
-                                child: CoverImage(
-                                  uri: channel.coverUrl,
-                                  size: 40,
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                            ],
-                            Expanded(
-                              child: Text(
-                                channel.title,
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
-                              ),
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(16, 2, 16, 0),
+            sliver: SliverGrid.builder(
+              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: 3,
+                crossAxisSpacing: 9,
+                mainAxisSpacing: 9,
+                mainAxisExtent: 62,
+              ),
+              itemCount: channels.items.length,
+              itemBuilder: (context, index) {
+                AppLog.instance.trace(
+                  'lib/pages/discovery_browse_page.dart::_DiscoveryCategoriesViewState.build.closure#6.closure#1',
+                );
+                final channel = channels.items[index];
+                return Material(
+                  color: Theme.of(context).colorScheme.surfaceContainerLow,
+                  borderRadius: BorderRadius.circular(11),
+                  clipBehavior: Clip.antiAlias,
+                  child: InkWell(
+                    onTap: () {
+                      AppLog.instance.trace(
+                        'lib/pages/discovery_browse_page.dart::_DiscoveryCategoriesViewState.build.closure#6.closure#1.closure#1',
+                      );
+                      _open(channel);
+                    },
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            channel.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              height: 1.3,
+                              fontWeight: FontWeight.w600,
+                              color: AppPalette.of(context).textPrimary,
                             ),
-                          ],
-                        ),
+                          ),
+                          const SizedBox(height: 3),
+                          Text(
+                            '进入 ›',
+                            style: TextStyle(
+                              fontSize: 9,
+                              height: 1.2,
+                              color: AppPalette.of(context).textFaint,
+                            ),
+                          ),
+                        ],
                       ),
                     ),
-                  );
-                },
-              );
-            },
+                  ),
+                );
+              },
+            ),
           ),
         if (!_busy &&
             _error == null &&
@@ -535,8 +525,13 @@ class _CategoryAlbumsPageState extends State<CategoryAlbumsPage> {
     );
     super.initState();
     _load();
-    if (widget.channel != null) _loadInfo();
+    if (widget.channel != null && !_searchMode) _loadInfo();
   }
+
+  /// Every sub-category page now uses keyword search results: the metadata
+  /// channel list is sparse and misses many albums.
+  bool get _searchMode =>
+      widget.channel != null && widget.channel!.title.trim().isNotEmpty;
 
   Future<void> _loadInfo() async {
     AppLog.instance.trace(
@@ -609,17 +604,23 @@ class _CategoryAlbumsPageState extends State<CategoryAlbumsPage> {
       AppLog.instance.trace(
         'lib/pages/discovery_browse_page.dart::_CategoryAlbumsPageState._load.closure#1',
       );
-      if (clear) _albums = null;
+      if (clear) {
+        _albums = null;
+      }
       _busy = true;
       _error = null;
       _requestedPage = page;
     });
     try {
+      final channel = widget.channel;
       final result = await client.withReadPolicy(
         () {
           AppLog.instance.trace(
             'lib/pages/discovery_browse_page.dart::_CategoryAlbumsPageState._load.closure#2',
           );
+          if (_searchMode) {
+            return _searchAlbums(client, channel!.title, page);
+          }
           return XmlyDiscovery(client).categoryAlbums(
             groupId: widget.group.id,
             metadataValueId: widget.channel?.relationMetadataValueId,
@@ -657,6 +658,26 @@ class _CategoryAlbumsPageState extends State<CategoryAlbumsPage> {
         });
       }
     }
+  }
+
+  Future<DiscoveryPageResult<Album>> _searchAlbums(
+    XmlyClient client,
+    String keyword,
+    int page,
+  ) async {
+    const pageSize = 20;
+    final result = await client.search(
+      keyword.trim(),
+      kind: 'album',
+      page: page,
+      pageSize: pageSize,
+    );
+    return DiscoveryPageResult<Album>(
+      items: result.albums,
+      page: page,
+      pageSize: pageSize,
+      total: result.totals['album'] ?? result.albums.length,
+    );
   }
 
   Future<void> _filters() async {
@@ -837,7 +858,26 @@ class _CategoryAlbumsPageState extends State<CategoryAlbumsPage> {
     final albums = _albums;
     return Scaffold(
       appBar: AppTopBar(
-        title: widget.channel?.title ?? '${widget.group.title}精选',
+        title: albums == null
+            ? (widget.channel?.title ?? '分类专辑')
+            : '${albums.total} 部',
+        actions: [
+          if (!_searchMode && _info != null && _info!.dimensions.isNotEmpty)
+            IconButton(
+              tooltip: '筛选',
+              onPressed: _filters,
+              icon: Badge(
+                isLabelVisible: _metadata.isNotEmpty,
+                label: Text('${_metadata.length}'),
+                backgroundColor: AppPalette.of(context).accent,
+                child: AppIcon(
+                  'i-filter',
+                  size: 20,
+                  color: AppPalette.of(context).textPrimary,
+                ),
+              ),
+            ),
+        ],
       ),
       body: _BrowseScroll(
         scrollKey: const PageStorageKey('category-albums'),
@@ -848,66 +888,62 @@ class _CategoryAlbumsPageState extends State<CategoryAlbumsPage> {
           return _load(page: albums?.page ?? 1);
         },
         slivers: [
-          _heading(
-            context,
-            widget.channel == null
-                ? '${widget.group.title}精选'
-                : '${widget.group.title} · ${widget.channel!.title}',
-          ),
-          SliverToBoxAdapter(
-            child: Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                for (final (sort, title) in const [
-                  (1, '综合'),
-                  (2, '最新'),
-                  (3, '最多播放'),
-                ])
-                  ChoiceChip(
-                    label: Text(title),
-                    selected: _sort == sort,
-                    materialTapTargetSize: MaterialTapTargetSize.padded,
-                    onSelected: (_) {
-                      AppLog.instance.trace(
-                        'lib/pages/discovery_browse_page.dart::_CategoryAlbumsPageState.build.closure#2',
-                      );
-                      if (_sort == sort) return;
-                      setState(() {
-                        AppLog.instance.trace(
-                          'lib/pages/discovery_browse_page.dart::_CategoryAlbumsPageState.build.closure#2.closure#1',
-                        );
-                        _sort = sort;
-                      });
-                      _load(clear: true);
-                    },
+          if (!_searchMode)
+            SliverToBoxAdapter(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  border: Border(
+                    bottom: BorderSide(color: AppPalette.of(context).hairline),
                   ),
-                if (_info != null && _info!.dimensions.isNotEmpty)
-                  OutlinedButton.icon(
-                    onPressed: _filters,
-                    icon: const Icon(Icons.tune_rounded),
-                    label: Text(
-                      _metadata.isEmpty ? '筛选' : '筛选 · ${_metadata.length}',
-                    ),
-                    style: OutlinedButton.styleFrom(
-                      minimumSize: const Size(48, 48),
-                    ),
-                  ),
-              ],
-            ),
-          ),
-          if (_infoBusy)
-            const SliverToBoxAdapter(
-              child: Padding(
-                padding: EdgeInsets.symmetric(vertical: 12),
-                child: LinearProgressIndicator(semanticsLabel: '正在加载筛选条件'),
+                ),
+                child: _PillStrip(
+                  children: [
+                    for (final (sort, title) in const [
+                      (1, '综合'),
+                      (2, '最新'),
+                      (3, '最多播放'),
+                    ])
+                      _Pill(
+                        label: title,
+                        selected: _sort == sort,
+                        onTap: () {
+                          AppLog.instance.trace(
+                            'lib/pages/discovery_browse_page.dart::_CategoryAlbumsPageState.build.closure#2',
+                          );
+                          if (_sort == sort) return;
+                          setState(() {
+                            AppLog.instance.trace(
+                              'lib/pages/discovery_browse_page.dart::_CategoryAlbumsPageState.build.closure#2.closure#1',
+                            );
+                            _sort = sort;
+                          });
+                          _load(clear: true);
+                        },
+                      ),
+                    if (_info != null && _info!.dimensions.isNotEmpty)
+                      _Pill(
+                        label: _metadata.isEmpty
+                            ? '筛选'
+                            : '筛选 ${_metadata.length}',
+                        selected: false,
+                        accentText: _metadata.isNotEmpty,
+                        leading: AppIcon(
+                          'i-filter',
+                          size: 14,
+                          color: _metadata.isEmpty
+                              ? AppPalette.of(context).textSecondary
+                              : AppPalette.of(context).accent,
+                        ),
+                        onTap: _filters,
+                      ),
+                  ],
+                ),
               ),
             ),
-          if (_infoError != null)
+          if (!_searchMode && _infoError != null)
             _notice('筛选条件暂时无法加载', onRetry: _infoBusy ? null : _loadInfo),
-          const SliverToBoxAdapter(child: SizedBox(height: 12)),
-          _loading(_busy),
+          const SliverToBoxAdapter(child: SizedBox(height: 6)),
+          _loading(_busy || _infoBusy),
           if (_error != null)
             _notice(
               _error!,
@@ -921,19 +957,24 @@ class _CategoryAlbumsPageState extends State<CategoryAlbumsPage> {
                     },
             ),
           if (albums != null && albums.items.isNotEmpty)
-            HomeAlbumSection(
-              section: HomeSection(title: '', albums: albums.items),
-              showHeading: false,
-              onOpenAlbum: (album) {
-                AppLog.instance.trace(
-                  'lib/pages/discovery_browse_page.dart::_CategoryAlbumsPageState.build.closure#4',
-                );
-                _openAlbum(
-                  context,
-                  widget.runtime,
-                  album,
-                  widget.onDownload,
-                  widget.onPlayAlbum,
+            SliverList.builder(
+              itemCount: albums.items.length,
+              itemBuilder: (context, index) {
+                final album = albums.items[index];
+                return _AlbumBrowseRow(
+                  album: album,
+                  onTap: () {
+                    AppLog.instance.trace(
+                      'lib/pages/discovery_browse_page.dart::_CategoryAlbumsPageState.build.closure#4',
+                    );
+                    _openAlbum(
+                      context,
+                      widget.runtime,
+                      album,
+                      widget.onDownload,
+                      widget.onPlayAlbum,
+                    );
+                  },
                 );
               },
             ),
@@ -1309,7 +1350,6 @@ class _RankBrowserState extends State<_RankBrowser> {
       'lib/pages/discovery_browse_page.dart::_RankBrowserState.build',
     );
     final blocks = _blocks;
-    final firstTitle = blocks?.firstOrNull?.title ?? '';
     return _BrowseScroll(
       scrollKey: const PageStorageKey('discovery-ranks'),
       onRefresh: () {
@@ -1319,43 +1359,42 @@ class _RankBrowserState extends State<_RankBrowser> {
         return _load();
       },
       slivers: [
-        SliverToBoxAdapter(
-          child: AppTabStrip(
-            children: [
-              for (final category in widget.categories)
-                AppTabButton(
-                  label: category.title,
-                  compact: MediaQuery.sizeOf(context).width < 420,
-                  selected: _category.id == category.id,
-                  onPressed: category.tabs.isEmpty
-                      ? null
-                      : () {
-                          AppLog.instance.trace(
-                            'lib/pages/discovery_browse_page.dart::_RankBrowserState.build.closure#2',
-                          );
-                          if (category.id == _category.id) return;
-                          setState(() {
+        if (widget.categories.length > 1)
+          SliverToBoxAdapter(
+            child: _PillStrip(
+              children: [
+                for (final category in widget.categories)
+                  _Pill(
+                    label: category.title,
+                    selected: _category.id == category.id,
+                    onTap: category.tabs.isEmpty
+                        ? null
+                        : () {
                             AppLog.instance.trace(
-                              'lib/pages/discovery_browse_page.dart::_RankBrowserState.build.closure#2.closure#1',
+                              'lib/pages/discovery_browse_page.dart::_RankBrowserState.build.closure#2',
                             );
-                            _category = category;
-                            _tab = category.tabs.first;
-                          });
-                          _load(clear: true);
-                        },
-                ),
-            ],
+                            if (category.id == _category.id) return;
+                            setState(() {
+                              AppLog.instance.trace(
+                                'lib/pages/discovery_browse_page.dart::_RankBrowserState.build.closure#2.closure#1',
+                              );
+                              _category = category;
+                              _tab = category.tabs.first;
+                            });
+                            _load(clear: true);
+                          },
+                  ),
+              ],
+            ),
           ),
-        ),
         SliverToBoxAdapter(
-          child: AppTabStrip(
+          child: _PillStrip(
             children: [
               for (final tab in _category.tabs)
-                AppTabButton(
+                _Pill(
                   label: tab.title,
-                  compact: MediaQuery.sizeOf(context).width < 420,
                   selected: _tab.rankingId == tab.rankingId,
-                  onPressed: () {
+                  onTap: () {
                     AppLog.instance.trace(
                       'lib/pages/discovery_browse_page.dart::_RankBrowserState.build.closure#3',
                     );
@@ -1363,22 +1402,6 @@ class _RankBrowserState extends State<_RankBrowser> {
                   },
                 ),
             ],
-          ),
-        ),
-        _heading(
-          context,
-          firstTitle.isEmpty ? _tab.title : firstTitle,
-          trailing: IconButton(
-            tooltip: '刷新榜单',
-            onPressed: _busy
-                ? null
-                : () {
-                    AppLog.instance.trace(
-                      'lib/pages/discovery_browse_page.dart::_RankBrowserState.build.closure#4',
-                    );
-                    _load();
-                  },
-            icon: const Icon(Icons.refresh_rounded),
           ),
         ),
         _loading(_busy || widget.tabsBusy),
@@ -1406,6 +1429,22 @@ class _RankBrowserState extends State<_RankBrowser> {
             if (block.contentType == 2 && block.albums.isNotEmpty)
               _RankAlbums(
                 block: block,
+                champion: block == blocks.first,
+                onPlay: widget.onPlayAlbum == null
+                    ? null
+                    : (album) {
+                        AppLog.instance.trace(
+                          'lib/pages/discovery_browse_page.dart::_RankBrowserState.build.closure#6.play',
+                        );
+                        unawaited(
+                          widget.onPlayAlbum!(album.id, '').catchError((
+                            Object error,
+                            StackTrace stack,
+                          ) {
+                            _recordFailure(error, stack);
+                          }),
+                        );
+                      },
                 onOpen: (album) {
                   AppLog.instance.trace(
                     'lib/pages/discovery_browse_page.dart::_RankBrowserState.build.closure#6',
@@ -1451,113 +1490,284 @@ class _RankBrowserState extends State<_RankBrowser> {
 }
 
 class _RankAlbums extends StatelessWidget {
-  const _RankAlbums({required this.block, required this.onOpen});
+  const _RankAlbums({
+    required this.block,
+    required this.onOpen,
+    this.onPlay,
+    this.champion = false,
+  });
   final RankBlock block;
   final ValueChanged<Album> onOpen;
+  final ValueChanged<Album>? onPlay;
+  final bool champion;
 
   @override
   Widget build(BuildContext context) {
     AppLog.instance.trace(
       'lib/pages/discovery_browse_page.dart::_RankAlbums.build',
     );
-    return SliverLayoutBuilder(
-      builder: (context, constraints) {
-        AppLog.instance.trace(
-          'lib/pages/discovery_browse_page.dart::_RankAlbums.build.closure#1',
+    return SliverList.builder(
+      itemCount: block.albums.length,
+      itemBuilder: (context, index) {
+        final album = block.albums[index];
+        final stats = block.stats[album.id];
+        if (champion && index == 0) {
+          return _RankChampionCard(
+            album: album,
+            playCount: stats?.playCount,
+            onTap: () => onOpen(album),
+          );
+        }
+        return _RankAlbumRow(
+          album: album,
+          position: block.positions[album.id],
+          playCount: stats?.playCount,
+          score: stats?.score,
+          onTap: () => onOpen(album),
+          onPlay: onPlay == null ? null : () => onPlay!(album),
         );
-        final scale = math.max(
-          1.0,
-          MediaQuery.textScalerOf(context).scale(14) / 14,
-        );
-        final columns = math.min(
-          3,
-          math.max(
-            1,
-            ((constraints.crossAxisExtent + 12) / (280 * scale + 12)).floor(),
-          ),
-        );
-        return SliverGrid.builder(
-          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-            crossAxisCount: columns,
-            crossAxisSpacing: 12,
-            mainAxisSpacing: 12,
-            mainAxisExtent: math.max(112, 106 * scale),
-          ),
-          itemCount: block.albums.length,
-          itemBuilder: (context, index) {
-            AppLog.instance.trace(
-              'lib/pages/discovery_browse_page.dart::_RankAlbums.build.closure#1.closure#1',
-            );
-            final album = block.albums[index];
-            final stats = block.stats[album.id];
-            final position = block.positions[album.id];
-            final colors = Theme.of(context).colorScheme;
-            return Material(
-              borderRadius: BorderRadius.circular(18),
-              clipBehavior: Clip.antiAlias,
-              color: colors.surfaceContainerLow,
-              child: InkWell(
-                onTap: () {
-                  AppLog.instance.trace(
-                    'lib/pages/discovery_browse_page.dart::_RankAlbums.build.closure#1.closure#1.closure#1',
-                  );
-                  onOpen(album);
-                },
-                child: Padding(
-                  padding: const EdgeInsets.all(12),
-                  child: Row(
+      },
+    );
+  }
+}
+
+/// 榜单行：等宽名次 + 52 封面 + 主播/集数 + 播放量小胶囊 + 30dp 播放键。
+class _RankAlbumRow extends StatelessWidget {
+  const _RankAlbumRow({
+    required this.album,
+    required this.position,
+    required this.playCount,
+    required this.score,
+    required this.onTap,
+    this.onPlay,
+  });
+
+  final Album album;
+  final int? position;
+  final int? playCount;
+  final double? score;
+  final VoidCallback onTap;
+  final VoidCallback? onPlay;
+
+  @override
+  Widget build(BuildContext context) {
+    AppLog.instance.trace(
+      'lib/pages/discovery_browse_page.dart::_RankAlbumRow.build',
+    );
+    final palette = AppPalette.of(context);
+    final meta = [
+      if (album.artist.isNotEmpty) album.artist,
+      if (album.total > 0) '${album.total} 集',
+    ].join(' · ');
+    return InkWell(
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(14, 8, 10, 8),
+        child: Row(
+          children: [
+            _RankPosition(position: position),
+            const SizedBox(width: 11),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(10),
+              child: CoverImage(uri: album.coverUrl, size: 52),
+            ),
+            const SizedBox(width: 11),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    album.title.isEmpty ? album.id : album.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      height: 1.3,
+                      fontWeight: FontWeight.w600,
+                      color: palette.textPrimary,
+                    ),
+                  ),
+                  const SizedBox(height: 3),
+                  Text(
+                    meta,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 9.5,
+                      height: 1.4,
+                      color: palette.textFaint,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Row(
                     children: [
-                      _RankPosition(position: position),
-                      const SizedBox(width: 8),
+                      if (playCount != null)
+                        _RankStat(text: '${_count(playCount!)}次'),
+                      if (playCount != null && score != null)
+                        const SizedBox(width: 5),
+                      if (score != null)
+                        _RankStat(text: '${score!.toStringAsFixed(1)} 分'),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 6),
+            SizedBox(
+              width: 34,
+              height: 34,
+              child: InkResponse(
+                onTap: onPlay ?? onTap,
+                radius: 18,
+                child: Center(
+                  child: AppIcon('i-play', size: 18, color: palette.textFaint),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// v7 第04屏榜首：深色卡而不是朱砂大块，突出「NO.1」这件事。
+class _RankChampionCard extends StatelessWidget {
+  const _RankChampionCard({
+    required this.album,
+    required this.playCount,
+    required this.onTap,
+  });
+  final Album album;
+  final int? playCount;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final meta = [
+      if (album.artist.isNotEmpty) album.artist,
+      if (album.total > 0) '全 ${album.total} 集',
+    ].join(' · ');
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 2, 16, 10),
+      child: Material(
+        color: Colors.transparent,
+        borderRadius: BorderRadius.circular(13),
+        clipBehavior: Clip.antiAlias,
+        child: Ink(
+          decoration: const BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [Color(0xFF5A3F3C), Color(0xFF2A1B1A)],
+            ),
+          ),
+          child: InkWell(
+            onTap: onTap,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(14, 16, 14, 14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'NO.1 · 本周',
+                    style: TextStyle(
+                      fontSize: 8.5,
+                      height: 1.2,
+                      letterSpacing: 1.4,
+                      color: Colors.white.withValues(alpha: .7),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
                       ClipRRect(
-                        borderRadius: BorderRadius.circular(10),
-                        child: CoverImage(uri: album.coverUrl, size: 56),
+                        borderRadius: BorderRadius.circular(9),
+                        child: CoverImage(uri: album.coverUrl, size: 64),
                       ),
                       const SizedBox(width: 12),
                       Expanded(
                         child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
                           crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
                           children: [
                             Text(
-                              album.title,
+                              album.title.isEmpty ? album.id : album.title,
                               maxLines: 2,
                               overflow: TextOverflow.ellipsis,
-                              style: Theme.of(context).textTheme.titleSmall,
+                              style: const TextStyle(
+                                fontSize: 15,
+                                height: 1.35,
+                                fontWeight: FontWeight.w600,
+                                color: Colors.white,
+                              ),
                             ),
-                            const SizedBox(height: 4),
-                            Text(
-                              album.artist,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: Theme.of(context).textTheme.bodySmall
-                                  ?.copyWith(color: colors.onSurfaceVariant),
-                            ),
-                            const SizedBox(height: 4),
-                            Text(
-                              [
-                                if (stats?.playCount != null)
-                                  '${_count(stats!.playCount!)}播放',
-                                if (stats?.score != null)
-                                  '${stats!.score!.toStringAsFixed(1)}分',
-                                if (album.total > 0) '${album.total}集',
-                              ].join(' · '),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: Theme.of(context).textTheme.bodySmall
-                                  ?.copyWith(color: colors.onSurfaceVariant),
-                            ),
+                            if (meta.isNotEmpty) ...[
+                              const SizedBox(height: 4),
+                              Text(
+                                meta,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 10,
+                                  height: 1.3,
+                                  color: Colors.white.withValues(alpha: .62),
+                                ),
+                              ),
+                            ],
+                            if (playCount != null) ...[
+                              const SizedBox(height: 2),
+                              Text(
+                                '${_count(playCount!)}次播放',
+                                style: TextStyle(
+                                  fontSize: 9,
+                                  height: 1.3,
+                                  color: Colors.white.withValues(alpha: .5),
+                                  fontFeatures: const [
+                                    FontFeature.tabularFigures(),
+                                  ],
+                                ),
+                              ),
+                            ],
                           ],
                         ),
                       ),
                     ],
                   ),
-                ),
+                ],
               ),
-            );
-          },
-        );
-      },
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _RankStat extends StatelessWidget {
+  const _RankStat({required this.text});
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+      decoration: BoxDecoration(
+        color: palette.sunken,
+        borderRadius: BorderRadius.circular(5),
+      ),
+      child: Text(
+        text,
+        style: TextStyle(
+          fontSize: 8.5,
+          height: 1.2,
+          color: palette.textFaint,
+          fontFeatures: const [FontFeature.tabularFigures()],
+        ),
+      ),
     );
   }
 }
@@ -1571,62 +1781,32 @@ class _RankPosition extends StatelessWidget {
     AppLog.instance.trace(
       'lib/pages/discovery_browse_page.dart::_RankPosition.build',
     );
-    final theme = Theme.of(context);
-    final colors = theme.colorScheme;
-    final scale = MediaQuery.textScalerOf(context).scale(1);
-    final topThree = position != null && position! >= 1 && position! <= 3;
-    final number = position?.toString() ?? '';
-    final rankWidth = math.max(32 * scale, number.length * 9 * scale + 8 * scale);
-    final badgeColor = switch (position) {
-      1 => colors.primaryContainer,
-      2 => colors.secondaryContainer,
-      3 => colors.tertiaryContainer,
-      _ => colors.surfaceContainerHighest,
-    };
-    final numberColor = switch (position) {
-      1 => colors.onPrimaryContainer,
-      2 => colors.onSecondaryContainer,
-      3 => colors.onTertiaryContainer,
-      _ => colors.onSurfaceVariant,
-    };
+    final palette = AppPalette.of(context);
+    final number = position?.toString().padLeft(2, '0') ?? '';
+    final first = position == 1;
+    final podium = position != null && position! <= 3;
     return SizedBox(
-      width: rankWidth,
-      child: Center(
-        child: topThree
-            ? Container(
-                constraints: BoxConstraints(
-                  minWidth: 28 * scale,
-                  minHeight: 28 * scale,
-                ),
-                padding: EdgeInsets.symmetric(horizontal: 5 * scale),
-                alignment: Alignment.center,
-                decoration: BoxDecoration(
-                  color: badgeColor,
-                  borderRadius: BorderRadius.circular(10 * scale),
-                ),
-                child: Text(
-                  number,
-                  maxLines: 1,
-                  softWrap: false,
-                  textAlign: TextAlign.center,
-                  style: theme.textTheme.labelLarge?.copyWith(
-                    color: numberColor,
-                    fontWeight: FontWeight.w700,
-                    fontFeatures: const [FontFeature.tabularFigures()],
-                  ),
-                ),
-              )
-            : Text(
-                number,
-                maxLines: 1,
-                softWrap: false,
-                textAlign: TextAlign.center,
-                style: theme.textTheme.titleSmall?.copyWith(
-                  fontWeight: FontWeight.w600,
-                  color: colors.onSurfaceVariant,
-                  fontFeatures: const [FontFeature.tabularFigures()],
-                ),
-              ),
+      width: 26,
+      child: Text(
+        number,
+        maxLines: 1,
+        softWrap: false,
+        textAlign: TextAlign.left,
+        style: TextStyle(
+          fontSize: first ? 15 : 13,
+          height: 1.2,
+          fontWeight: first
+              ? FontWeight.w700
+              : podium
+              ? FontWeight.w600
+              : FontWeight.w500,
+          color: first
+              ? palette.accent
+              : podium
+              ? palette.textSecondary
+              : palette.textFaint,
+          fontFeatures: const [FontFeature.tabularFigures()],
+        ),
       ),
     );
   }
@@ -1702,9 +1882,163 @@ class _RankAnchorRow extends StatelessWidget {
   }
 }
 
+/// 分类结果行：56 封面、主播 · 集数 · 上下架状态，右侧留 34dp 触控。
+class _AlbumBrowseRow extends StatelessWidget {
+  const _AlbumBrowseRow({required this.album, required this.onTap});
+  final Album album;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
+    final meta = [
+      if (album.artist.isNotEmpty) album.artist,
+      if (album.total > 0) '${album.total} 集',
+    ].join(' · ');
+    return InkWell(
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(14, 7, 10, 7),
+        child: Row(
+          children: [
+            ClipRRect(
+              borderRadius: BorderRadius.circular(10),
+              child: CoverImage(uri: album.coverUrl, size: 56),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    album.title.isEmpty ? album.id : album.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      height: 1.3,
+                      fontWeight: FontWeight.w600,
+                      color: palette.textPrimary,
+                    ),
+                  ),
+                  if (meta.isNotEmpty) ...[
+                    const SizedBox(height: 3),
+                    Text(
+                      meta,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 9.5,
+                        height: 1.4,
+                        color: palette.textFaint,
+                      ),
+                    ),
+                  ],
+                  if (album.intro.isNotEmpty) ...[
+                    const SizedBox(height: 3),
+                    Text(
+                      album.intro,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 9.5,
+                        height: 1.4,
+                        color: palette.textFaint.withValues(alpha: .85),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            AppIcon('i-chev', size: 16, color: palette.textFaint),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 String _count(int count) {
   AppLog.instance.trace('lib/pages/discovery_browse_page.dart::_count');
   if (count >= 100000000) return '${(count / 100000000).toStringAsFixed(1)}亿';
   if (count >= 10000) return '${(count / 10000).toStringAsFixed(1)}万';
   return '$count';
+}
+
+/// v7 `.pill` 行：高度 28、全圆角、选中用浅朱底 + 朱砂字。
+class _PillStrip extends StatelessWidget {
+  const _PillStrip({required this.children});
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) {
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      padding: const EdgeInsets.fromLTRB(14, 4, 8, 8),
+      child: Row(
+        children: [
+          for (var i = 0; i < children.length; i++) ...[
+            if (i > 0) const SizedBox(width: 7),
+            children[i],
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _Pill extends StatelessWidget {
+  const _Pill({
+    required this.label,
+    required this.selected,
+    this.onTap,
+    this.leading,
+    this.accentText = false,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback? onTap;
+  final Widget? leading;
+  final bool accentText;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
+    final textColor = selected || accentText
+        ? palette.accent
+        : palette.textSecondary;
+    return Material(
+      color: selected ? palette.accentSoft : palette.sunken,
+      borderRadius: BorderRadius.circular(999),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(999),
+        child: Container(
+          height: 28,
+          padding: EdgeInsets.fromLTRB(leading == null ? 11 : 9, 0, 11, 0),
+          alignment: Alignment.center,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (leading != null) ...[leading!, const SizedBox(width: 4)],
+              Text(
+                label,
+                maxLines: 1,
+                style: TextStyle(
+                  fontSize: 10.5,
+                  height: 1.2,
+                  fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                  color: textColor,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 }

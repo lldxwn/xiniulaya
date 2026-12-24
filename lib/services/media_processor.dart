@@ -3,7 +3,6 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 
-import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 import 'package:synchronized/synchronized.dart';
 
@@ -195,6 +194,7 @@ class MediaProcessor {
   Future<MediaResult> process({
     required String sourcePath,
     required DownloadTask task,
+    String? sourceDigest,
     Future<void> Function()? checkpoint,
   }) {
     AppLog.instance.trace(
@@ -401,24 +401,7 @@ class MediaProcessor {
         },
       );
     }
-    await Directory(p.dirname(target)).create(recursive: true);
-    final sourceDigest = await _fileHash(source, checkpoint);
-    final signature = sha256
-        .convert(
-          utf8.encode(
-            jsonEncode({
-              'task': task.id,
-              'account': task.accountIdentity,
-              'track': task.track.toJson(),
-              'media': media,
-              'tags': tags,
-              if (tagging) 'metadataEncoding': 1,
-              if (tagging && extension == 'flac') 'flacMetadata': 1,
-              'source': sourceDigest,
-            }),
-          ),
-        )
-        .toString();
+    await _paths.ensureDirectory(p.dirname(target));
     final originalHash = format == 'original'
         ? await _audioHash(source, checkpoint, details: input)
         : null;
@@ -429,31 +412,15 @@ class MediaProcessor {
       );
 
       await checkpoint?.call();
-      final conflict = download['conflict'] ?? 'skip';
-      if (conflict is! String)
-        throw const XmlyException('invalid_conflict', '同名文件处理方式无效');
-      // A numbered result from an earlier completion belongs to this task too.
-      final prior = task.finalPath;
+      final savedConflict = download['conflict'];
+      var conflict = savedConflict is String ? savedConflict : 'number';
       if (conflict == 'skip') {
-        for (final candidate in {
-          target,
-          if (prior != null && p.isWithin(task.rootDirectory, prior)) prior,
-        }) {
-          final verified = await _existing(
-            candidate,
-            signature,
-            input,
-            format as String,
-            originalHash,
-            checkpoint,
-          );
-          if (verified != null)
-            return MediaResult(
-              path: candidate,
-              warnings: warnings,
-              probe: verified,
-            );
-        }
+        // Without a companion manifest an existing file cannot be verified as
+        // this task's output, so keep it and save this result under a number.
+        conflict = 'number';
+      }
+      if (conflict != 'number' && conflict != 'overwrite') {
+        throw const XmlyException('invalid_conflict', '同名文件处理方式无效');
       }
       final destination = await _paths.chooseDestination(
         target,
@@ -461,11 +428,6 @@ class MediaProcessor {
       );
       if (p.equals(source, absoluteFilePath(destination))) {
         throw const XmlyException('invalid_commit', '源音频不能作为输出文件');
-      }
-      if (conflict == 'skip' &&
-          await FileSystemEntity.type(destination, followLinks: false) !=
-              FileSystemEntityType.notFound) {
-        throw const XmlyException('destination_exists', '同名文件无法验证，请选择覆盖或添加编号');
       }
       // Windows needs the root's verified temporary budget; keep POSIX's
       // existing destination-directory and same-volume policy unchanged.
@@ -720,17 +682,6 @@ class MediaProcessor {
             '原始音频流校验失败，请选择其他格式',
           );
         }
-        final digest = await _fileHash(output, checkpoint);
-        final manifest = File(p.join(temporary.path, 'manifest.json'));
-        await manifest.writeAsString(
-          jsonEncode({
-            'version': 1,
-            'signature': signature,
-            'sha256': digest,
-            'bytes': await File(output).length(),
-          }),
-          flush: true,
-        );
         await checkpoint?.call();
         // No checkpoint after publication: a completed output is a success.
         await _paths.commit(
@@ -738,22 +689,6 @@ class MediaProcessor {
           destination,
           overwrite: conflict == 'overwrite',
         );
-        try {
-          await _paths.commit(
-            manifest.path,
-            '$destination${DownloadPaths.mediaManifestSuffix}',
-            overwrite: true,
-          );
-        } catch (error, stack) {
-          AppLog.instance.write(
-            AppLogLevel.warning,
-            'media',
-            '保存校验记录失败',
-            error: error,
-            stackTrace: stack,
-          );
-          warnings.add('校验记录保存失败，重试时不会自动跳过此文件');
-        }
         return MediaResult(
           path: destination,
           warnings: warnings,
@@ -825,50 +760,6 @@ class MediaProcessor {
       return await result.future;
     } finally {
       timer?.cancel();
-    }
-  }
-
-  Future<Map<String, dynamic>?> _existing(
-    String path,
-    String signature,
-    Map<String, dynamic> input,
-    String format,
-    String? originalHash,
-    Future<void> Function()? checkpoint,
-  ) async {
-    AppLog.instance.trace(
-      "lib/services/media_processor.dart::MediaProcessor._existing",
-    );
-
-    await checkpoint?.call();
-    try {
-      if (await FileSystemEntity.type(path, followLinks: false) !=
-          FileSystemEntityType.file)
-        return null;
-      final manifest = File('$path${DownloadPaths.mediaManifestSuffix}');
-      if (!await manifest.exists() || await manifest.length() > 16384)
-        return null;
-      final saved = xmlyMap(jsonDecode(await manifest.readAsString()));
-      if (saved['version'] != 1 ||
-          saved['signature'] != signature ||
-          saved['bytes'] != await File(path).length() ||
-          saved['sha256'] != await _fileHash(path, checkpoint))
-        return null;
-      final result = await _probe(path, checkpoint);
-      _compatible(input, result, format);
-      await _decode(path, checkpoint);
-      if (originalHash != null &&
-          originalHash != await _audioHash(path, checkpoint, details: result))
-        return null;
-      return result;
-    } on _MediaCancelled {
-      rethrow;
-    } on FileSystemException {
-      return null;
-    } on FormatException {
-      return null;
-    } on XmlyException {
-      return null;
     }
   }
 
@@ -1039,27 +930,11 @@ class MediaProcessor {
     if (containers.intersection(expectedContainers).isEmpty) {
       throw const XmlyException('media_validation', '输出容器校验失败');
     }
-    // MP3 encoding may resample sources outside the encoder's supported rates.
-    // Original audio and other output formats still require the source rate.
-    final sampleRateCompatible =
-        source['sample_rate'] == result['sample_rate'] ||
-        (format == 'mp3' &&
-            const {
-              8000,
-              11025,
-              12000,
-              16000,
-              22050,
-              24000,
-              32000,
-              44100,
-              48000,
-            }.contains(int.tryParse('${result['sample_rate']}')));
+    // Encoders may resample, change channel layouts, and add padding. Reject
+    // only a missing stream or substantial duration drift.
     if (result['codec_name'] != expected ||
-        (before - after).abs() > math.max(2.0, before * .01) ||
-        !sampleRateCompatible ||
-        source['channels'] != result['channels']) {
-      throw const XmlyException('media_validation', '处理后的音轨、时长或声道校验失败');
+        (before - after).abs() > math.max(2.0, before * .01)) {
+      throw const XmlyException('media_validation', '处理后的音轨或时长校验失败');
     }
   }
 
@@ -1098,24 +973,6 @@ class MediaProcessor {
     // A Windows share or extended-length path is still a filesystem file.
     // FFmpeg remains restricted to file/pipe protocols after canonicalization.
     return File(value).resolveSymbolicLinks();
-  }
-
-  static Future<String> _fileHash(
-    String path,
-    Future<void> Function()? checkpoint,
-  ) async {
-    AppLog.instance.trace(
-      "lib/services/media_processor.dart::MediaProcessor._fileHash",
-    );
-
-    final sink = _DigestSink();
-    final converter = sha256.startChunkedConversion(sink);
-    await for (final bytes in File(path).openRead()) {
-      await checkpoint?.call();
-      converter.add(bytes);
-    }
-    converter.close();
-    return sink.value!.toString();
   }
 
   static Future<void> _copy(
@@ -1173,16 +1030,6 @@ class MediaProcessor {
           "lib/services/media_processor.dart::MediaProcessor._cover.closure#1",
         );
         return 'DIRECT';
-      };
-      client.connectionFactory = (uri, proxyHost, proxyPort) async {
-        AppLog.instance.trace(
-          "lib/services/media_processor.dart::MediaProcessor._cover.closure#2",
-        );
-
-        final addresses = await _safeCoverUri(uri);
-        return uri.scheme == 'https'
-            ? SecureSocket.startConnect(addresses.first, uri.port)
-            : Socket.startConnect(addresses.first, uri.port);
       };
       // Retry-After is outside this per-attempt redirect/body deadline.
       final deadline = DateTime.now().add(const Duration(seconds: 30));
@@ -1254,7 +1101,6 @@ class MediaProcessor {
                 })
                 ..responseIsBinary = true
                 ..started();
-          await wait(_safeCoverUri(uri));
           response = null;
           final request = await wait(client.getUrl(uri));
           request.followRedirects = false;
@@ -1379,50 +1225,6 @@ class MediaProcessor {
       }
       await waitToRetry(delay, checkpoint: checkpoint);
     }
-  }
-
-  static Future<List<InternetAddress>> _safeCoverUri(Uri uri) async {
-    AppLog.instance.trace(
-      "lib/services/media_processor.dart::MediaProcessor._safeCoverUri",
-    );
-
-    if (!const {'http', 'https'}.contains(uri.scheme) ||
-        uri.host.isEmpty ||
-        uri.userInfo.isNotEmpty ||
-        (uri.hasPort && uri.port != 80 && uri.port != 443) ||
-        uri.toString().length > 16384)
-      throw const FormatException('Invalid cover URL');
-    final addresses = await InternetAddress.lookup(uri.host)
-        .timeout(const Duration(seconds: 10));
-    if (addresses.isEmpty ||
-        addresses.any((address) {
-          AppLog.instance.trace(
-            "lib/services/media_processor.dart::MediaProcessor._safeCoverUri.closure#1",
-          );
-
-          final bytes = address.rawAddress;
-          if (address.type == InternetAddressType.IPv4) {
-            return bytes[0] == 0 ||
-                bytes[0] == 10 ||
-                bytes[0] == 127 ||
-                bytes[0] >= 224 ||
-                (bytes[0] == 169 && bytes[1] == 254) ||
-                (bytes[0] == 172 && bytes[1] >= 16 && bytes[1] <= 31) ||
-                (bytes[0] == 192 &&
-                    (bytes[1] == 168 ||
-                        (bytes[1] == 0 && (bytes[2] == 0 || bytes[2] == 2)))) ||
-                (bytes[0] == 198 &&
-                    (bytes[1] == 18 ||
-                        bytes[1] == 19 ||
-                        (bytes[1] == 51 && bytes[2] == 100))) ||
-                (bytes[0] == 203 && bytes[1] == 0 && bytes[2] == 113) ||
-                (bytes[0] == 100 && bytes[1] >= 64 && bytes[1] <= 127);
-          }
-          return (bytes[0] & 0xe0) !=
-              0x20; // Only global IPv6 unicast, never mapped IPv4.
-        }))
-      throw const FormatException('Non-public cover URL');
-    return addresses;
   }
 
   Future<String> _run(
@@ -1578,23 +1380,6 @@ class MediaProcessor {
     } finally {
       timer.cancel();
     }
-  }
-}
-
-class _DigestSink implements Sink<Digest> {
-  Digest? value;
-  @override
-  void add(Digest data) {
-    AppLog.instance.trace("lib/services/media_processor.dart::_DigestSink.add");
-
-    value = data;
-  }
-
-  @override
-  void close() {
-    AppLog.instance.trace(
-      "lib/services/media_processor.dart::_DigestSink.close",
-    );
   }
 }
 

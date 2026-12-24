@@ -226,6 +226,39 @@ class AndroidPlatform {
     });
   }
 
+  static Future<String?> publicDownloadRoot() {
+    AppLog.instance.trace(
+      "lib/services/android_platform.dart::AndroidPlatform.publicDownloadRoot",
+    );
+    return AppLog.instance.runWithErrorScope(() async {
+      final value = await _invoke<String>('publicDownloadRoot');
+      if (value == null || value.isEmpty || !p.isAbsolute(value)) return null;
+      return p.normalize(value);
+    });
+  }
+
+  static Future<bool> hasStorageAccess() async {
+    AppLog.instance.trace(
+      "lib/services/android_platform.dart::AndroidPlatform.hasStorageAccess",
+    );
+    try {
+      return await _invoke<bool>('hasStorageAccess') ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<bool> requestStorageAccess() async {
+    AppLog.instance.trace(
+      "lib/services/android_platform.dart::AndroidPlatform.requestStorageAccess",
+    );
+    try {
+      return await _invoke<bool>('requestStorageAccess') ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
   static Future<int> availableBytes(String path) {
     AppLog.instance.trace(
       "lib/services/android_platform.dart::AndroidPlatform.availableBytes",
@@ -267,11 +300,30 @@ class AndroidPlatform {
     });
   }
 
+  /// 返回桌面而不结束进程（等价于系统 Home 键的最小化行为）。
+  static Future<bool> moveTaskToBack() {
+    AppLog.instance.trace(
+      "lib/services/android_platform.dart::AndroidPlatform.moveTaskToBack",
+    );
+    return AppLog.instance.runWithErrorScope(() async {
+      return await _invoke<bool>('moveTaskToBack') ?? false;
+    });
+  }
+
   static Future<void> openAudioFile(String path) {
     AppLog.instance.trace(
       "lib/services/android_platform.dart::AndroidPlatform.openAudioFile",
     );
     return _invoke<void>('openAudioFile', {'path': path});
+  }
+
+  /// Opens the directory with the system file manager (or lets the user pick
+  /// one), instead of the audio viewer / share sheet.
+  static Future<void> openDirectory(String path) {
+    AppLog.instance.trace(
+      "lib/services/android_platform.dart::AndroidPlatform.openDirectory",
+    );
+    return _invoke<void>('openDirectory', {'path': path});
   }
 
   static Future<void> installUpdate(String path) {

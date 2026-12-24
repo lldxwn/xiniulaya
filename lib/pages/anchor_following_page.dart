@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 
 import '../common/widgets/app_scrollbar.dart';
 import '../api/xmly_anchor.dart';
+import '../common/theme.dart';
 import '../common/widgets/app_top_bar.dart';
 import '../models/xmly_models.dart';
 import '../services/app_log.dart';
@@ -366,6 +367,7 @@ class _AnchorFollowingPageState extends State<AnchorFollowingPage> {
       "lib/pages/anchor_following_page.dart::_AnchorFollowingPageState.build",
     );
 
+    final palette = AppPalette.of(context);
     return Scaffold(
       appBar: AppTopBar(
         title: '关注的主播',
@@ -402,32 +404,76 @@ class _AnchorFollowingPageState extends State<AnchorFollowingPage> {
                       if (anchor.albums != null) '${anchor.albums} 个专辑',
                       if (anchor.tracks != null) '${anchor.tracks} 个声音',
                     ];
-                    return Card(
-                      key: ValueKey(anchor.uid),
-                      margin: const EdgeInsets.only(bottom: 8),
-                      child: ListTile(
-                        leading: ClipOval(
-                          child: CoverImage(uri: anchor.avatar, size: 48),
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: palette.surface,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: palette.hairline),
                         ),
-                        title: Text(
-                          anchor.nickname,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
+                        child: InkWell(
+                          key: ValueKey(anchor.uid),
+                          borderRadius: BorderRadius.circular(12),
+                          onTap: () {
+                            AppLog.instance.trace(
+                              "lib/pages/anchor_following_page.dart::_AnchorFollowingPageState.build.closure#1.closure#1",
+                            );
+                            _open(anchor);
+                          },
+                          child: Padding(
+                            padding: const EdgeInsets.all(12),
+                            child: Row(
+                              children: [
+                                ClipOval(
+                                  child: CoverImage(
+                                    uri: anchor.avatar,
+                                    size: 48,
+                                  ),
+                                ),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        anchor.nickname,
+                                        maxLines: 2,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 14.5,
+                                          height: 1.3,
+                                          fontWeight: FontWeight.w600,
+                                          color: palette.textPrimary,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 3),
+                                      Text(
+                                        details.isEmpty
+                                            ? anchor.intro
+                                            : details.join(' · '),
+                                        maxLines: 2,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 11.5,
+                                          height: 1.4,
+                                          color: palette.textFaint,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Icon(
+                                  Icons.chevron_right,
+                                  size: 20,
+                                  color: palette.textFaint,
+                                ),
+                              ],
+                            ),
+                          ),
                         ),
-                        subtitle: Text(
-                          details.isEmpty
-                              ? anchor.intro
-                              : details.join(' · '),
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        trailing: const Icon(Icons.chevron_right, size: 20),
-                        onTap: () {
-                          AppLog.instance.trace(
-                            "lib/pages/anchor_following_page.dart::_AnchorFollowingPageState.build.closure#1.closure#1",
-                          );
-                          _open(anchor);
-                        },
                       ),
                     );
                   },

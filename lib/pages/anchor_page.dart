@@ -3,13 +3,14 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import '../common/theme.dart';
 import '../common/widgets/app_scrollbar.dart';
 import '../api/xmly_anchor.dart';
 import '../api/xmly_client.dart';
 import '../common/widgets/adaptive_text.dart';
+import '../common/widgets/app_icon.dart';
 import '../common/widgets/app_top_bar.dart';
 import '../common/widgets/content_paging.dart';
-import '../common/widgets/app_tab_button.dart';
 import '../common/widgets/logged_network_image.dart';
 import '../models/xmly_models.dart';
 import '../services/app_log.dart';
@@ -49,8 +50,18 @@ class AnchorPage extends StatefulWidget {
 enum _AnchorOrder { defaultOrder, latest, oldest, popular }
 
 class _AnchorListing<T> {
-  _AnchorListing({required this.pageSize}) {
+  _AnchorListing({required this.pageSize, this.pagedLatest = false}) {
     AppLog.instance.trace("lib/pages/anchor_page.dart::_AnchorListing.new");
+  }
+
+  final bool pagedLatest;
+
+  /// Whether this order needs the complete source list (oldest / popular, or
+  /// latest for endpoints that do not return chronological pages).
+  bool get needsAll {
+    if (order == _AnchorOrder.defaultOrder) return false;
+    if (order == _AnchorOrder.latest) return !pagedLatest;
+    return true;
   }
 
   List<T> items = [], source = [];
@@ -88,6 +99,7 @@ class _AnchorPageState extends State<AnchorPage>
   late final TabController _tabs;
   Completer<void> _cancelled = Completer<void>();
   int _generation = 0, _selected = 0, _playRequest = 0;
+  double _swipeDx = 0;
   String? _uid, _resolveError, _profileError;
   AnchorProfile? _profile;
   bool _resolving = true, _profileBusy = false;
@@ -98,7 +110,11 @@ class _AnchorPageState extends State<AnchorPage>
   bool _followBusy = false, _followMutating = false;
   int _followRequest = 0, _libraryRevision = -1;
   _AnchorListing<AnchorAlbum> _albums = _AnchorListing(pageSize: 10);
-  _AnchorListing<Track> _tracks = _AnchorListing(pageSize: 20);
+  _AnchorListing<Track> _tracks = _AnchorListing(
+    pageSize: 20,
+    pagedLatest: true,
+  );
+  AnchorTrackCache _trackCache = AnchorTrackCache();
 
   @override
   void initState() {
@@ -220,7 +236,9 @@ class _AnchorPageState extends State<AnchorPage>
       _profileBusy = false;
       _expanded = false;
       _albums = _AnchorListing(pageSize: 10)..order = _albums.order;
-      _tracks = _AnchorListing(pageSize: 20)..order = _tracks.order;
+      _trackCache = AnchorTrackCache();
+      _tracks = _AnchorListing(pageSize: 20, pagedLatest: true)
+        ..order = _tracks.order;
       _followRequest++;
       _following = null;
       _followError = null;
@@ -274,6 +292,7 @@ class _AnchorPageState extends State<AnchorPage>
       _tracks.cancel();
       _tracks.source = [];
       _tracks.sourceReady = _tracks.datesReady = false;
+      _trackCache = AnchorTrackCache();
     }
     await Future.wait([
       _loadProfile(),
@@ -390,7 +409,13 @@ class _AnchorPageState extends State<AnchorPage>
         AppLog.instance.trace(
           "lib/pages/anchor_page.dart::_AnchorPageState._loadSelected.closure#7",
         );
-        return api.allTracks(uid, onProgress: progress);
+        final cache = _trackCache;
+        return api.allTracks(
+          uid,
+          onProgress: progress,
+          cache: cache,
+          isCancelled: () => !mounted || !identical(cache, _trackCache),
+        );
       },
       _trackPlays,
       page: page ?? _tracks.requestedPage,
@@ -529,31 +554,37 @@ class _AnchorPageState extends State<AnchorPage>
     );
 
     final order = _selected == 0 ? _albums.order : _tracks.order;
-    return AppTabStrip(
-      children: [
-        for (final entry in const {
-          _AnchorOrder.defaultOrder: '默认',
-          _AnchorOrder.latest: '最新',
-          _AnchorOrder.oldest: '最早',
-          _AnchorOrder.popular: '最多播放',
-        }.entries)
-          AppTabButton(
-            key: ValueKey('anchorOrder-${entry.key.name}'),
-            label: entry.value,
-            selected: order == entry.key,
-            onPressed: () {
-              AppLog.instance.trace(
-                "lib/pages/anchor_page.dart::_AnchorPageState._orderControls.closure#1",
-              );
-
-              if (_selected == 0) {
-                _setListingOrder(_albums, entry.key);
-              } else {
-                _setListingOrder(_tracks, entry.key);
-              }
-            },
-          ),
-      ],
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      padding: const EdgeInsets.fromLTRB(14, 4, 10, 6),
+      child: Row(
+        children: [
+          for (final entry in const {
+            _AnchorOrder.defaultOrder: '默认',
+            _AnchorOrder.latest: '最新',
+            _AnchorOrder.oldest: '最早',
+            _AnchorOrder.popular: '最多播放',
+          }.entries) ...[
+            if (entry.key != _AnchorOrder.defaultOrder)
+              const SizedBox(width: 6),
+            _OrderPill(
+              key: ValueKey('anchorOrder-${entry.key.name}'),
+              label: entry.value,
+              selected: order == entry.key,
+              onTap: () {
+                AppLog.instance.trace(
+                  "lib/pages/anchor_page.dart::_AnchorPageState._orderControls.closure#1",
+                );
+                if (_selected == 0) {
+                  _setListingOrder(_albums, entry.key);
+                } else {
+                  _setListingOrder(_tracks, entry.key);
+                }
+              },
+            ),
+          ],
+        ],
+      ),
     );
   }
 
@@ -576,7 +607,7 @@ class _AnchorPageState extends State<AnchorPage>
     if (uid == null || page < 1) return;
     listing.cancel();
     final request = listing.request;
-    final complete = listing.order != _AnchorOrder.defaultOrder;
+    final complete = listing.needsAll;
     final timeOrder =
         listing.order == _AnchorOrder.latest ||
         listing.order == _AnchorOrder.oldest;
@@ -687,6 +718,25 @@ class _AnchorPageState extends State<AnchorPage>
         });
       }
     }
+  }
+
+  void _onSwipeStart(DragStartDetails _) {
+    _swipeDx = 0;
+  }
+
+  void _onSwipeUpdate(DragUpdateDetails details) {
+    _swipeDx += details.delta.dx;
+  }
+
+  void _onSwipeEnd(DragEndDetails details) {
+    final velocity = details.primaryVelocity ?? 0;
+    final dx = _swipeDx;
+    _swipeDx = 0;
+    if (dx.abs() < 48 && velocity.abs() < 300) return;
+    final delta = dx < 0 || velocity < -300 ? 1 : -1;
+    final next = (_selected + delta).clamp(0, 1);
+    if (next == _selected) return;
+    _tabs.animateTo(next);
   }
 
   void _selectTab() {
@@ -1009,25 +1059,47 @@ class _AnchorPageState extends State<AnchorPage>
 
     final client = _primaryClient;
     if (client.credentials?.uid == _uid) return const SizedBox.shrink();
+    final palette = AppPalette.of(context);
+    final following = _following == true;
     return Tooltip(
-      message: _following == true ? '使用当前账号取消关注' : '使用当前账号关注主播',
-      child: OutlinedButton.icon(
-        key: const ValueKey('anchorFollow'),
-        onPressed: _followBusy ? null : _changeFollowing,
-        icon: _followBusy
-            ? const SizedBox.square(
-                dimension: 16,
-                child: CircularProgressIndicator(strokeWidth: 2),
-              )
-            : Icon(_following == true ? Icons.check : Icons.add, size: 18),
-        label: Text(
-          !client.accountAvailable
-              ? '登录后关注'
-              : _following == true
-              ? '已关注'
-              : _following == null && _followError != null
-              ? '重试关注状态'
-              : '关注',
+      message: following ? '使用当前账号取消关注' : '使用当前账号关注主播',
+      child: SizedBox(
+        height: 30,
+        child: OutlinedButton(
+          key: const ValueKey('anchorFollow'),
+          onPressed: _followBusy ? null : _changeFollowing,
+          style: OutlinedButton.styleFrom(
+            minimumSize: const Size(0, 30),
+            padding: const EdgeInsets.symmetric(horizontal: 14),
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            foregroundColor: following ? palette.textSecondary : palette.accent,
+            side: BorderSide(
+              color: following
+                  ? palette.hairlineStrong
+                  : palette.accent.withValues(alpha: .55),
+            ),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(999),
+            ),
+            textStyle: const TextStyle(
+              fontSize: 11.5,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          child: _followBusy
+              ? const SizedBox.square(
+                  dimension: 14,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : Text(
+                  !client.accountAvailable
+                      ? '登录后关注'
+                      : following
+                      ? '已关注'
+                      : _following == null && _followError != null
+                      ? '重试'
+                      : '关注',
+                ),
         ),
       ),
     );
@@ -1068,47 +1140,6 @@ class _AnchorPageState extends State<AnchorPage>
     );
   }
 
-  Widget _stat(int value, String label) {
-    AppLog.instance.trace("lib/pages/anchor_page.dart::_AnchorPageState._stat");
-
-    final theme = Theme.of(context);
-    return Text.rich(
-      TextSpan(
-        children: [
-          TextSpan(
-            text: _count(value),
-            style: theme.textTheme.titleLarge?.copyWith(
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-          TextSpan(
-            text: '  $label',
-            style: theme.textTheme.bodyMedium?.copyWith(
-              color: theme.colorScheme.onSurfaceVariant,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _statistics() {
-    AppLog.instance.trace(
-      "lib/pages/anchor_page.dart::_AnchorPageState._statistics",
-    );
-
-    final profile = _profile;
-    return Wrap(
-      spacing: 24,
-      runSpacing: 8,
-      crossAxisAlignment: WrapCrossAlignment.center,
-      children: [
-        if (profile?.following case final count?) _stat(count, '关注'),
-        if (profile?.fans case final count?) _stat(count, '粉丝'),
-      ],
-    );
-  }
-
   Widget _description() {
     AppLog.instance.trace(
       'lib/pages/anchor_page.dart::_AnchorPageState._description',
@@ -1127,28 +1158,42 @@ class _AnchorPageState extends State<AnchorPage>
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(
-          text,
-          maxLines: _expanded ? null : 3,
-          overflow: _expanded ? TextOverflow.visible : TextOverflow.ellipsis,
-          style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-            color: Theme.of(context).colorScheme.onSurfaceVariant,
-            height: 1.5,
-          ),
-        ),
-        TextButton(
-          onPressed: () {
+        GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () {
             AppLog.instance.trace(
               'lib/pages/anchor_page.dart::_AnchorPageState._description.closure#1',
             );
             setState(() {
-              AppLog.instance.trace(
-                'lib/pages/anchor_page.dart::_AnchorPageState._description.closure#1.closure#1',
-              );
               _expanded = !_expanded;
             });
           },
-          child: Text(_expanded ? '收起简介' : '展开简介'),
+          child: Padding(
+            padding: const EdgeInsets.only(top: 10),
+            child: Text.rich(
+              TextSpan(
+                text: text,
+                children: [
+                  TextSpan(
+                    text: _expanded ? '  收起' : '  展开',
+                    style: TextStyle(
+                      fontWeight: FontWeight.w600,
+                      color: AppPalette.of(context).textPrimary,
+                    ),
+                  ),
+                ],
+              ),
+              maxLines: _expanded ? null : 3,
+              overflow: _expanded
+                  ? TextOverflow.visible
+                  : TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 11,
+                height: 1.85,
+                color: AppPalette.of(context).textSecondary,
+              ),
+            ),
+          ),
         ),
       ],
     );
@@ -1160,143 +1205,96 @@ class _AnchorPageState extends State<AnchorPage>
     );
 
     final profile = _profile;
-    final theme = Theme.of(context);
+    final palette = AppPalette.of(context);
     final name =
         profile?.nickname ??
         (widget.initialName.isEmpty ? '主播' : widget.initialName);
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        AppLog.instance.trace(
-          "lib/pages/anchor_page.dart::_AnchorPageState._header.closure#1",
-        );
-
-        final scale = MediaQuery.textScalerOf(context).scale(16) / 16;
-        final wide = constraints.maxWidth >= 640 * scale;
-        final badges = <Widget>[
-          if (profile?.verified == true)
-            Icon(
-              Icons.verified_rounded,
-              size: 20,
-              color: theme.colorScheme.primary,
-              semanticLabel: '已认证',
-            ),
-          if (profile?.level case final level?)
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-              decoration: BoxDecoration(
-                color: theme.colorScheme.tertiaryContainer.withValues(
-                  alpha: .6,
-                ),
-                borderRadius: BorderRadius.circular(6),
-              ),
-              child: Text(
-                'Lv$level',
-                style: theme.textTheme.labelSmall?.copyWith(
-                  color: theme.colorScheme.onTertiaryContainer,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ),
-        ];
-        return Padding(
-          padding: EdgeInsets.symmetric(vertical: wide ? 24 : 20),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+    final stats = [
+      if (profile?.fans case final fans?) '${_count(fans)} 粉丝',
+      if ((_albums.total ?? 0) > 0) '${_albums.total} 个专辑',
+      if ((_tracks.total ?? 0) > 0) '${_tracks.total} 声音',
+    ].join(' · ');
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 6, 16, 0),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
             children: [
-              if (profile?.background case final background?)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 16),
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(18),
-                    child: SizedBox(
-                      height: wide ? 180 : 120,
-                      width: double.infinity,
-                      child: Image(
-                        image: LoggedNetworkImage(background.toString()),
-                        fit: BoxFit.cover,
-                        excludeFromSemantics: true,
-                        errorBuilder: (_, __, ___) {
-                          AppLog.instance.trace(
-                            'lib/pages/anchor_page.dart::_AnchorPageState._header.closure#1.closure#1',
-                          );
-                          return ColoredBox(
-                            color: theme.colorScheme.surfaceContainerHighest,
-                          );
-                        },
-                      ),
-                    ),
-                  ),
-                ),
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  _avatar(wide ? 112 : 80),
-                  SizedBox(width: wide ? 28 : 16),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+              _avatar(64),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Row(
                       children: [
-                        Text(
-                          name,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.headlineSmall?.copyWith(
-                            fontSize: wide ? 28 : 22,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                        if (badges.isNotEmpty)
-                          Padding(
-                            padding: const EdgeInsets.only(top: 8),
-                            child: Wrap(
-                              spacing: 8,
-                              runSpacing: 6,
-                              children: badges,
+                        Flexible(
+                          child: Text(
+                            name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 15,
+                              height: 1.3,
+                              fontWeight: FontWeight.w600,
+                              color: palette.textPrimary,
                             ),
                           ),
-                        if (wide) ...[
-                          const SizedBox(height: 12),
-                          _statistics(),
-                          const SizedBox(height: 12),
-                          _description(),
-                        ],
-                        if (!wide && profile != null) ...[
-                          const SizedBox(height: 8),
-                          _followButton(),
+                        ),
+                        if (profile?.verified == true) ...[
+                          const SizedBox(width: 5),
+                          AppIcon(
+                            'i-check',
+                            size: 14,
+                            color: palette.accent,
+                            semanticLabel: '已认证',
+                          ),
                         ],
                       ],
                     ),
-                  ),
-                  if (wide && profile != null) ...[
-                    const SizedBox(width: 24),
-                    _followButton(),
+                    if (stats.isNotEmpty) ...[
+                      const SizedBox(height: 3),
+                      Text(
+                        stats,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 10,
+                          height: 1.4,
+                          color: palette.textFaint,
+                        ),
+                      ),
+                    ],
                   ],
-                ],
+                ),
               ),
-              if (!wide) ...[
-                const SizedBox(height: 16),
-                _statistics(),
-                const SizedBox(height: 10),
-                _description(),
+              if (profile != null) ...[
+                const SizedBox(width: 10),
+                _followButton(),
               ],
-              if (_profileBusy)
-                const Padding(
-                  padding: EdgeInsets.only(top: 12),
-                  child: LinearProgressIndicator(minHeight: 2),
-                ),
-              if (_profileError != null) _retry(_profileError!, _loadProfile),
-              if (_followError != null)
-                Padding(
-                  padding: const EdgeInsets.only(top: 12),
-                  child: Text(
-                    _followError!,
-                    style: TextStyle(color: theme.colorScheme.error),
-                  ),
-                ),
             ],
           ),
-        );
-      },
+          const SizedBox(height: 10),
+          _description(),
+          if (_profileBusy)
+            const Padding(
+              padding: EdgeInsets.only(top: 10),
+              child: LinearProgressIndicator(minHeight: 2),
+            ),
+          if (_profileError != null) _retry(_profileError!, _loadProfile),
+          if (_followError != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 10),
+              child: Text(
+                _followError!,
+                style: TextStyle(fontSize: 11, color: palette.accent),
+              ),
+            ),
+        ],
+      ),
     );
   }
 
@@ -1329,7 +1327,7 @@ class _AnchorPageState extends State<AnchorPage>
       children: [
         if (listing.busy) ...[
           const LinearProgressIndicator(semanticsLabel: '正在加载作品'),
-          if (listing.order != _AnchorOrder.defaultOrder)
+          if (listing.needsAll)
             Padding(
               padding: const EdgeInsets.all(12),
               child: Text(
@@ -1371,49 +1369,23 @@ class _AnchorPageState extends State<AnchorPage>
       "lib/pages/anchor_page.dart::_AnchorPageState._albumList",
     );
 
-    return SliverLayoutBuilder(
-      builder: (context, constraints) {
+    return SliverList.builder(
+      itemCount: _albums.items.length,
+      itemBuilder: (context, index) {
         AppLog.instance.trace(
-          "lib/pages/anchor_page.dart::_AnchorPageState._albumList.closure#1",
+          "lib/pages/anchor_page.dart::_AnchorPageState._albumList.closure#1.closure#1",
         );
-
-        final scaler = MediaQuery.textScalerOf(context);
-        final scale = math.max(1.0, scaler.scale(16) / 16);
-        final width = constraints.crossAxisExtent;
-        final columns = width >= 880 * scale ? 2 : 1;
-        final coverSize = width >= 640 ? 112.0 : 88.0;
-        final titleSize = width >= 640 ? 18.0 : 16.0;
-        final textHeight =
-            (scaler.scale(titleSize) * 1.4).ceilToDouble() * 2 +
-            (scaler.scale(14) * 1.5).ceilToDouble() +
-            (scaler.scale(12) * 1.4).ceilToDouble() +
-            20;
-        return SliverGrid.builder(
-          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-            crossAxisCount: columns,
-            crossAxisSpacing: 28,
-            mainAxisSpacing: width >= 640 ? 18 : 10,
-            mainAxisExtent: math.max(coverSize, textHeight) + 16,
-          ),
-          itemCount: _albums.items.length,
-          itemBuilder: (context, index) {
+        final item = _albums.items[index];
+        return _AnchorAlbumCard(
+          key: ValueKey(item.album.id),
+          item: item,
+          coverSize: 44,
+          titleSize: 12.5,
+          onTap: () {
             AppLog.instance.trace(
-              "lib/pages/anchor_page.dart::_AnchorPageState._albumList.closure#1.closure#1",
+              "lib/pages/anchor_page.dart::_AnchorPageState._albumList.closure#1.closure#1.closure#1",
             );
-
-            final item = _albums.items[index];
-            return _AnchorAlbumCard(
-              key: ValueKey(item.album.id),
-              item: item,
-              coverSize: coverSize,
-              titleSize: titleSize,
-              onTap: () {
-                AppLog.instance.trace(
-                  "lib/pages/anchor_page.dart::_AnchorPageState._albumList.closure#1.closure#1.closure#1",
-                );
-                _openAlbum(item.album.id);
-              },
-            );
+            _openAlbum(item.album.id);
           },
         );
       },
@@ -1455,199 +1427,222 @@ class _AnchorPageState extends State<AnchorPage>
                 );
 
                 final padding = constraints.maxWidth >= 800 ? 32.0 : 16.0;
-                return RefreshIndicator(
-                  onRefresh: _reload,
-                  child: AppScrollbar(
-                    controller: _scroll,
-                    child: CustomScrollView(
-                      key: PageStorageKey('anchor-works-$_selected'),
+                return GestureDetector(
+                  behavior: HitTestBehavior.translucent,
+                  onHorizontalDragStart: _onSwipeStart,
+                  onHorizontalDragUpdate: _onSwipeUpdate,
+                  onHorizontalDragEnd: _onSwipeEnd,
+                  child: RefreshIndicator(
+                    onRefresh: _reload,
+                    child: AppScrollbar(
                       controller: _scroll,
-                      physics: const AlwaysScrollableScrollPhysics(),
-                      slivers: [
-                        if (_resolving)
-                          const SliverFillRemaining(
-                            hasScrollBody: false,
-                            child: Center(child: CircularProgressIndicator()),
-                          )
-                        else if (_resolveError != null)
-                          SliverFillRemaining(
-                            hasScrollBody: false,
-                            child: Center(
-                              child: _retry(_resolveError!, _refresh),
-                            ),
-                          )
-                        else ...[
-                          SliverPadding(
-                            padding: EdgeInsets.symmetric(horizontal: padding),
-                            sliver: SliverToBoxAdapter(
-                              child: Column(
-                                children: [
-                                  _header(),
-                                  Divider(
-                                    height: 1,
-                                    color: theme.colorScheme.outlineVariant
-                                        .withValues(alpha: .6),
-                                  ),
-                                ],
+                      child: CustomScrollView(
+                        key: PageStorageKey('anchor-works-$_selected'),
+                        controller: _scroll,
+                        physics: const AlwaysScrollableScrollPhysics(),
+                        slivers: [
+                          if (_resolving)
+                            const SliverFillRemaining(
+                              hasScrollBody: false,
+                              child: Center(child: CircularProgressIndicator()),
+                            )
+                          else if (_resolveError != null)
+                            SliverFillRemaining(
+                              hasScrollBody: false,
+                              child: Center(
+                                child: _retry(_resolveError!, _refresh),
                               ),
-                            ),
-                          ),
-                          SliverPadding(
-                            padding: EdgeInsets.symmetric(horizontal: padding),
-                            sliver: SliverPersistentHeader(
-                              pinned: true,
-                              delegate: _AnchorTabs(
-                                color: theme.colorScheme.surface,
-                                height: tabHeight,
-                                tabs: TabBar(
-                                  controller: _tabs,
-                                  isScrollable: true,
-                                  tabAlignment: TabAlignment.start,
-                                  dividerColor: Colors.transparent,
-                                  indicatorSize: TabBarIndicatorSize.label,
-                                  labelPadding: const EdgeInsets.symmetric(
-                                    horizontal: 16,
-                                  ),
-                                  labelStyle: theme.textTheme.titleMedium
-                                      ?.copyWith(
-                                        fontSize: 18,
-                                        fontWeight: FontWeight.w700,
-                                      ),
-                                  unselectedLabelStyle: theme
-                                      .textTheme
-                                      .titleMedium
-                                      ?.copyWith(
-                                        fontSize: 18,
-                                        fontWeight: FontWeight.w500,
-                                      ),
-                                  tabs: [
-                                    Tab(
-                                      height: tabHeight,
-                                      text: albumCount == null
-                                          ? '专辑'
-                                          : '专辑 ($albumCount)',
-                                    ),
-                                    Tab(
-                                      height: tabHeight,
-                                      text: trackCount == null
-                                          ? '声音'
-                                          : '声音 ($trackCount)',
+                            )
+                          else ...[
+                            SliverPadding(
+                              padding: EdgeInsets.symmetric(
+                                horizontal: padding,
+                              ),
+                              sliver: SliverToBoxAdapter(
+                                child: Column(
+                                  children: [
+                                    _header(),
+                                    Divider(
+                                      height: 1,
+                                      color: theme.colorScheme.outlineVariant
+                                          .withValues(alpha: .6),
                                     ),
                                   ],
                                 ),
                               ),
                             ),
-                          ),
-                          SliverPadding(
-                            padding: EdgeInsets.symmetric(horizontal: padding),
-                            sliver: SliverToBoxAdapter(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  _orderControls(),
-                                  if (_selected == 1 &&
-                                      (_tracks.reportedTotal ?? 0) >
-                                          (_tracks.total ?? 0))
-                                    Padding(
-                                      padding: const EdgeInsets.only(top: 8),
-                                      child: Text(
-                                        '仅可查看前 ${_tracks.total} 条声音，排序限于这些内容',
-                                        style: theme.textTheme.bodySmall,
-                                      ),
-                                    ),
-                                ],
-                              ),
-                            ),
-                          ),
-                          if (_selected == 0) ...[
-                            if (_albums.items.isNotEmpty)
-                              SliverPadding(
-                                padding: EdgeInsets.fromLTRB(
-                                  padding - 8,
-                                  12,
-                                  padding - 8,
-                                  0,
-                                ),
-                                sliver: _albumList(),
-                              ),
-                            SliverToBoxAdapter(
-                              child: _footer(_albums, '暂无公开专辑'),
-                            ),
-                          ] else ...[
                             SliverPadding(
                               padding: EdgeInsets.symmetric(
-                                horizontal: padding - 8,
+                                horizontal: padding,
                               ),
-                              sliver: SliverList.builder(
-                                itemCount: _tracks.items.length,
-                                itemBuilder: (context, index) {
-                                  AppLog.instance.trace(
-                                    "lib/pages/anchor_page.dart::_AnchorPageState.build.closure#1.closure#1",
-                                  );
+                              sliver: SliverPersistentHeader(
+                                pinned: true,
+                                delegate: _AnchorTabs(
+                                  color: theme.colorScheme.surface,
+                                  height: tabHeight,
+                                  tabs: TabBar(
+                                    controller: _tabs,
+                                    isScrollable: true,
+                                    tabAlignment: TabAlignment.start,
+                                    dividerColor: Colors.transparent,
+                                    indicatorSize: TabBarIndicatorSize.label,
+                                    labelPadding: const EdgeInsets.symmetric(
+                                      horizontal: 16,
+                                    ),
+                                    indicator: UnderlineTabIndicator(
+                                      borderSide: BorderSide(
+                                        color: theme.colorScheme.primary,
+                                        width: 2,
+                                      ),
+                                      insets: const EdgeInsets.symmetric(
+                                        horizontal: 16,
+                                      ),
+                                      borderRadius: BorderRadius.circular(1),
+                                    ),
+                                    labelColor: theme.colorScheme.onSurface,
+                                    unselectedLabelColor:
+                                        theme.colorScheme.onSurfaceVariant,
+                                    labelStyle: const TextStyle(
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                    unselectedLabelStyle: const TextStyle(
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w400,
+                                    ),
+                                    tabs: [
+                                      Tab(
+                                        height: tabHeight,
+                                        text: albumCount == null
+                                            ? '专辑'
+                                            : '专辑 ($albumCount)',
+                                      ),
+                                      Tab(
+                                        height: tabHeight,
+                                        text: trackCount == null
+                                            ? '声音'
+                                            : '声音 ($trackCount)',
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                            SliverPadding(
+                              padding: EdgeInsets.symmetric(
+                                horizontal: padding,
+                              ),
+                              sliver: SliverToBoxAdapter(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    _orderControls(),
+                                    if (_selected == 1 &&
+                                        (_tracks.reportedTotal ?? 0) >
+                                            (_tracks.total ?? 0))
+                                      Padding(
+                                        padding: const EdgeInsets.only(top: 8),
+                                        child: Text(
+                                          _tracks.needsAll
+                                              ? '仅可查看前 ${_tracks.total} 条声音，排序限于这些内容'
+                                              : '仅可查看前 ${_tracks.total} 条声音',
+                                          style: theme.textTheme.bodySmall,
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                            if (_selected == 0) ...[
+                              if (_albums.items.isNotEmpty)
+                                SliverPadding(
+                                  padding: EdgeInsets.fromLTRB(
+                                    padding - 8,
+                                    12,
+                                    padding - 8,
+                                    0,
+                                  ),
+                                  sliver: _albumList(),
+                                ),
+                              SliverToBoxAdapter(
+                                child: _footer(_albums, '暂无公开专辑'),
+                              ),
+                            ] else ...[
+                              SliverPadding(
+                                padding: EdgeInsets.symmetric(
+                                  horizontal: padding - 8,
+                                ),
+                                sliver: SliverList.builder(
+                                  itemCount: _tracks.items.length,
+                                  itemBuilder: (context, index) {
+                                    AppLog.instance.trace(
+                                      "lib/pages/anchor_page.dart::_AnchorPageState.build.closure#1.closure#1",
+                                    );
 
-                                  final track = _tracks.items[index];
-                                  return ListTile(
-                                    key: ValueKey(track.id),
-                                    leading: CoverImage(
-                                      uri: track.coverUrl,
-                                      size: 48,
-                                    ),
-                                    title: Text(
-                                      track.title,
-                                      maxLines: 2,
-                                      overflow: TextOverflow.ellipsis,
-                                    ),
-                                    subtitle: AdaptiveText(
-                                      _trackDescription(track),
-                                    ),
-                                    onTap: track.albumId.isEmpty
-                                        ? null
-                                        : () {
-                                            AppLog.instance.trace(
-                                              'lib/pages/anchor_page.dart::_AnchorPageState.build.closure#1.closure#1.closure#1',
-                                            );
-                                            _openAlbum(
-                                              track.albumId,
-                                              track: track,
-                                            );
-                                          },
-                                    trailing: Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        IconButton(
-                                          tooltip: '播放',
-                                          onPressed: () {
-                                            AppLog.instance.trace(
-                                              'lib/pages/anchor_page.dart::_AnchorPageState.build.closure#1.closure#1.closure#2',
-                                            );
-                                            unawaited(_play(track));
-                                          },
-                                          icon: const Icon(Icons.play_arrow),
-                                        ),
-                                        IconButton(
-                                          tooltip: '下载',
-                                          onPressed: () {
-                                            AppLog.instance.trace(
-                                              'lib/pages/anchor_page.dart::_AnchorPageState.build.closure#1.closure#1.closure#3',
-                                            );
-                                            unawaited(_download(track));
-                                          },
-                                          icon: const Icon(
-                                            Icons.download_outlined,
+                                    final track = _tracks.items[index];
+                                    return ListTile(
+                                      key: ValueKey(track.id),
+                                      leading: CoverImage(
+                                        uri: track.displayCoverUrl,
+                                        size: 48,
+                                      ),
+                                      title: Text(
+                                        track.title,
+                                        maxLines: 2,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                      subtitle: AdaptiveText(
+                                        _trackDescription(track),
+                                      ),
+                                      onTap: track.albumId.isEmpty
+                                          ? null
+                                          : () {
+                                              AppLog.instance.trace(
+                                                'lib/pages/anchor_page.dart::_AnchorPageState.build.closure#1.closure#1.closure#1',
+                                              );
+                                              _openAlbum(
+                                                track.albumId,
+                                                track: track,
+                                              );
+                                            },
+                                      trailing: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          IconButton(
+                                            tooltip: '播放',
+                                            onPressed: () {
+                                              AppLog.instance.trace(
+                                                'lib/pages/anchor_page.dart::_AnchorPageState.build.closure#1.closure#1.closure#2',
+                                              );
+                                              unawaited(_play(track));
+                                            },
+                                            icon: const Icon(Icons.play_arrow),
                                           ),
-                                        ),
-                                      ],
-                                    ),
-                                  );
-                                },
+                                          IconButton(
+                                            tooltip: '下载',
+                                            onPressed: () {
+                                              AppLog.instance.trace(
+                                                'lib/pages/anchor_page.dart::_AnchorPageState.build.closure#1.closure#1.closure#3',
+                                              );
+                                              unawaited(_download(track));
+                                            },
+                                            icon: const Icon(
+                                              Icons.download_outlined,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    );
+                                  },
+                                ),
                               ),
-                            ),
-                            SliverToBoxAdapter(
-                              child: _footer(_tracks, '暂无公开声音'),
-                            ),
+                              SliverToBoxAdapter(
+                                child: _footer(_tracks, '暂无公开声音'),
+                              ),
+                            ],
                           ],
                         ],
-                      ],
+                      ),
                     ),
                   ),
                 );
@@ -1725,169 +1720,110 @@ class _AnchorAlbumCard extends StatelessWidget {
   final double coverSize, titleSize;
   final VoidCallback onTap;
 
-  Widget _metric(
-    BuildContext context,
-    IconData icon,
-    String value,
-    String label,
-  ) {
-    AppLog.instance.trace(
-      "lib/pages/anchor_page.dart::_AnchorAlbumCard._metric",
-    );
-
-    final color = Theme.of(context).colorScheme.onSurfaceVariant;
-    return Semantics(
-      label: label,
-      child: ExcludeSemantics(
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(icon, size: 16, color: color.withValues(alpha: .7)),
-            const SizedBox(width: 5),
-            Flexible(
-              child: Text(
-                value,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: Theme.of(context).textTheme.bodySmall
-                    ?.copyWith(color: color, height: 1.4),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _cover(BuildContext context) {
-    AppLog.instance.trace(
-      "lib/pages/anchor_page.dart::_AnchorAlbumCard._cover",
-    );
-
-    final colors = Theme.of(context).colorScheme;
-    return SizedBox(
-      width: coverSize + 8,
-      height: coverSize,
-      child: Stack(
-        children: [
-          Positioned(
-            right: 0,
-            top: coverSize * .1,
-            bottom: coverSize * .1,
-            child: Container(
-              width: coverSize * .8,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: const Color(0xff272727),
-                border: Border.all(color: const Color(0xff4b4b4b), width: 2),
-              ),
-            ),
-          ),
-          DecoratedBox(
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(16),
-              boxShadow: [
-                BoxShadow(
-                  color: colors.shadow.withValues(alpha: .06),
-                  blurRadius: 10,
-                  offset: const Offset(0, 3),
-                ),
-              ],
-            ),
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(16),
-              child: CoverImage(uri: item.album.coverUrl, size: coverSize),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     AppLog.instance.trace("lib/pages/anchor_page.dart::_AnchorAlbumCard.build");
 
-    final theme = Theme.of(context);
+    final palette = AppPalette.of(context);
     final album = item.album;
     final plays = item.playCount;
     final count = plays == null
         ? null
         : plays >= 100000000
-        ? '${(plays / 100000000).toStringAsFixed(2)}亿'
+        ? '${(plays / 100000000).toStringAsFixed(1)} 亿次播放'
         : plays >= 10000
-        ? '${(plays / 10000).toStringAsFixed(1)}万'
-        : '$plays';
-    return Card(
-      margin: EdgeInsets.zero,
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.all(12),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              _cover(context),
-              const SizedBox(width: 18),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      album.title,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.titleMedium?.copyWith(
-                        fontSize: titleSize,
-                        height: 1.4,
-                        fontWeight: FontWeight.w600,
-                      ),
+        ? '${(plays / 10000).toStringAsFixed(1)} 万次播放'
+        : '$plays 次播放';
+    final meta = [
+      if (album.total > 0) '${album.total} 集',
+      if (count != null) count,
+    ].join(' · ');
+    return InkWell(
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(14, 7, 14, 7),
+        child: Row(
+          children: [
+            ClipRRect(
+              borderRadius: BorderRadius.circular(9),
+              child: CoverImage(uri: album.coverUrl, size: 44),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    album.title.isEmpty ? album.id : album.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: titleSize,
+                      height: 1.3,
+                      fontWeight: FontWeight.w600,
+                      color: palette.textPrimary,
                     ),
-                    const SizedBox(height: 8),
+                  ),
+                  if (meta.isNotEmpty) ...[
+                    const SizedBox(height: 3),
                     Text(
-                      [
-                        if (item.createdAt case final date?)
-                          date.toIso8601String().substring(0, 10),
-                        if (album.intro.isNotEmpty) album.intro,
-                      ].join(' · '),
+                      meta,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.bodyMedium?.copyWith(
-                        fontSize: 14,
-                        height: 1.5,
-                        color: theme.colorScheme.onSurfaceVariant,
+                      style: TextStyle(
+                        fontSize: 9.5,
+                        height: 1.4,
+                        color: palette.textFaint,
                       ),
                     ),
-                    const Spacer(),
-                    Row(
-                      children: [
-                        if (count != null) ...[
-                          Flexible(
-                            child: _metric(
-                              context,
-                              Icons.play_arrow_outlined,
-                              count,
-                              '$plays 次播放',
-                            ),
-                          ),
-                          const SizedBox(width: 18),
-                        ],
-                        if (album.raw['tracks'] != null)
-                          Flexible(
-                            child: _metric(
-                              context,
-                              Icons.graphic_eq_rounded,
-                              '${album.total}',
-                              '${album.total} 集',
-                            ),
-                          ),
-                      ],
-                    ),
                   ],
-                ),
+                ],
               ),
-            ],
+            ),
+            const SizedBox(width: 8),
+            AppIcon('i-chev', size: 16, color: palette.textFaint),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// v7 `.pill`：25dp 高、全圆角，选中浅朱底 + 朱砂字。
+class _OrderPill extends StatelessWidget {
+  const _OrderPill({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+    super.key,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
+    return Material(
+      color: selected ? palette.accentSoft : palette.sunken,
+      borderRadius: BorderRadius.circular(999),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(999),
+        child: Container(
+          height: 25,
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          alignment: Alignment.center,
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 9.5,
+              height: 1.2,
+              fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+              color: selected ? palette.accent : palette.textSecondary,
+            ),
           ),
         ),
       ),

@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 import 'package:file_picker/file_picker.dart';
 
@@ -201,7 +202,7 @@ Future<void> requestDownloads(
   if (!context.mounted) return;
   if (batch.items.isEmpty) {
     ScaffoldMessenger.of(context)
-        .showSnackBar(const SnackBar(content: Text('所选声音已在下载列表中')));
+        .showSnackBar(const SnackBar(content: Text('所选声音已下载或已在下载列表中')));
     return;
   }
   await runtime.downloads.enqueue(batch, confirmed: true);
@@ -457,7 +458,7 @@ Future<bool> confirmDownloadBatch(
 
   if (batch.items.isEmpty && batch.albumId == null) {
     ScaffoldMessenger.of(context)
-        .showSnackBar(const SnackBar(content: Text('所选声音已在下载列表中')));
+        .showSnackBar(const SnackBar(content: Text('所选声音已下载或已在下载列表中')));
     return false;
   }
   return await showDialog<bool>(
@@ -609,6 +610,9 @@ class _DownloadPageState extends State<DownloadPage> {
 
   int _deletionDone = 0, _deletionTotal = 0;
   final _downloadQuery = TextEditingController();
+  final _taskScroll = ScrollController();
+  final _searchScroll = ScrollController();
+  final _albumScroll = ScrollController();
   Timer? _searchDebounce;
   String _downloadFilter = '';
   StreamSubscription<void>? _taskChanges;
@@ -704,6 +708,9 @@ class _DownloadPageState extends State<DownloadPage> {
 
     _searchDebounce?.cancel();
     _downloadQuery.dispose();
+    _taskScroll.dispose();
+    _searchScroll.dispose();
+    _albumScroll.dispose();
     unawaited(_taskChanges?.cancel());
     widget.runtime.albumCache.removeListener(_cacheChanged);
     super.dispose();
@@ -890,9 +897,7 @@ class _DownloadPageState extends State<DownloadPage> {
             const {32, 64, 96, 128, 192}.contains(savedBitrate)
         ? savedBitrate
         : 64;
-    var conflict = const {'skip', 'overwrite', 'number'}.contains(savedConflict)
-        ? savedConflict as String
-        : 'skip';
+    var conflict = savedConflict == 'overwrite' ? 'overwrite' : 'number';
     var currentTools = true;
     final accepted = await showDialog<bool>(
       context: context,
@@ -974,9 +979,9 @@ class _DownloadPageState extends State<DownloadPage> {
                         value: conflict,
                         items: const [
                           DropdownMenuItem(
-                            value: 'skip',
+                            value: 'number',
                             child: Text(
-                              '同名：校验后跳过',
+                              '同名：自动加编号',
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                             ),
@@ -985,14 +990,6 @@ class _DownloadPageState extends State<DownloadPage> {
                             value: 'overwrite',
                             child: Text(
                               '同名：新文件完成后替换',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                          DropdownMenuItem(
-                            value: 'number',
-                            child: Text(
-                              '同名：自动加编号',
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                             ),
@@ -1491,7 +1488,10 @@ class _DownloadPageState extends State<DownloadPage> {
             ),
             Expanded(
               child: AppScrollbar(
+                controller: _taskScroll,
                 child: ListView.builder(
+                  controller: _taskScroll,
+                  primary: false,
                   key: const PageStorageKey('compact-download-tasks'),
                   itemCount: jobs.length + standalone.length,
                   itemBuilder: (context, index) {
@@ -1814,43 +1814,37 @@ class _DownloadPageState extends State<DownloadPage> {
       "lib/pages/download_page.dart::_DownloadPageState._open",
     );
 
-    final path = task.finalPath == null
-        ? task.rootDirectory
-        : p.dirname(task.finalPath!);
+    var current = task;
+    if (Platform.isAndroid) {
+      try {
+        await widget.runtime.downloadRoot();
+        current = widget.runtime.downloads.task(task.id);
+      } catch (_) {
+        // Keep the legacy directory reachable through the documents provider.
+      }
+    }
+    final path = current.finalPath == null
+        ? current.rootDirectory
+        : p.dirname(current.finalPath!);
     if (!await Directory(path).exists())
       throw const FileSystemException('Directory missing');
     if (Platform.isAndroid) {
-      if (task.finalPath case final file?) {
-        await AndroidPlatform.openAudioFile(file);
-      } else if (mounted) {
-        await showDialog<void>(
-          context: context,
-          builder: (context) {
-            AppLog.instance.trace(
-              "lib/pages/download_page.dart::_DownloadPageState._open.closure#1",
-            );
-            return AlertDialog(
-              scrollable: true,
-              title: const Text(
-                '下载目录',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-              content: SelectableText(path),
-              actions: [
-                TextButton(
-                  onPressed: () {
-                    AppLog.instance.trace(
-                      "lib/pages/download_page.dart::_DownloadPageState._open.closure#1.closure#1",
-                    );
-                    Navigator.pop(context);
-                  },
-                  child: const Text('关闭'),
-                ),
-              ],
-            );
-          },
+      try {
+        await AndroidPlatform.openDirectory(path);
+      } catch (error, stack) {
+        AppLog.instance.write(
+          AppLogLevel.warning,
+          'download',
+          'Opening download directory failed',
+          error: error,
+          stackTrace: stack,
         );
+        if (!mounted) return;
+        await Clipboard.setData(ClipboardData(text: path));
+        if (!mounted) return;
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('已复制目录路径，请在文件管理器中粘贴访问')));
       }
       return;
     }
@@ -2249,7 +2243,10 @@ class _DownloadPageState extends State<DownloadPage> {
                 : compact
                 ? null
                 : CoverImage(
-                    uri: album?.coverUrl ?? tasks.first.track.coverUrl,
+                    uri:
+                        album?.coverUrl ??
+                        cached?.album.coverUrl ??
+                        tasks.first.track.displayCoverUrl,
                     localPath: cached?.coverPath,
                     size: 52,
                     downloaded: downloaded && completed > 0,
@@ -2379,13 +2376,20 @@ class _DownloadPageState extends State<DownloadPage> {
             )
           : compact
           ? null
-          : CoverImage(
-              uri: searchResult ? null : task.track.coverUrl,
-              localPath: task.track.albumId.isEmpty
-                  ? null
-                  : widget.runtime.albumCache[task.track.albumId]?.coverPath,
-              downloaded: available,
-              size: 44,
+          : Builder(
+              builder: (context) {
+                final cached = task.track.albumId.isEmpty
+                    ? null
+                    : widget.runtime.albumCache[task.track.albumId];
+                return CoverImage(
+                  uri: searchResult
+                      ? null
+                      : cached?.album.coverUrl ?? task.track.displayCoverUrl,
+                  localPath: cached?.coverPath,
+                  downloaded: available,
+                  size: 44,
+                );
+              },
             ),
       title: AdaptiveText(task.track.title),
       subtitle: Column(
@@ -2780,7 +2784,10 @@ class _DownloadPageState extends State<DownloadPage> {
                   : visible.isEmpty
                   ? const Center(child: Text('未找到匹配的本地下载记录'))
                   : AppScrollbar(
+                      controller: _searchScroll,
                       child: ListView.builder(
+                        controller: _searchScroll,
+                        primary: false,
                         key: ValueKey('downloadSearch:$query'),
                         itemCount: visible.length,
                         itemBuilder: (context, index) {
@@ -2851,7 +2858,10 @@ class _DownloadPageState extends State<DownloadPage> {
     }
     final albums = groups.entries.toList();
     return AppScrollbar(
+      controller: _albumScroll,
       child: ListView.builder(
+        controller: _albumScroll,
+        primary: false,
         key: PageStorageKey(
           downloaded ? 'downloaded-albums' : 'download-tasks',
         ),
@@ -2913,86 +2923,166 @@ class _DownloadPageState extends State<DownloadPage> {
     return StreamBuilder<void>(
       stream: _autoDownloads.changes,
       builder: (context, _) {
-        AppLog.instance.trace(
-          "lib/pages/download_page.dart::_DownloadPageState.build.closure#1",
-        );
-
         final tasks = _service.tasks;
-        final completed = tasks.where((task) {
-          AppLog.instance.trace(
-            "lib/pages/download_page.dart::_DownloadPageState.build.closure#1.closure#1",
-          );
-          return task.state == DownloadState.completed;
-        }).toList();
+        final completed = tasks
+            .where((task) => task.state == DownloadState.completed)
+            .toList();
+        final active = tasks
+            .where((task) => task.state != DownloadState.completed)
+            .toList();
         return DefaultTabController(
           length: 2,
-          child: Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 720),
-              child: Column(
-                children: [
-                  Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: AppMetric.pageHorizontal,
-                    ),
-                    child: Builder(
-                      builder: (context) {
-                        AppLog.instance.trace(
-                          "lib/pages/download_page.dart::_DownloadPageState.build.closure#1.closure#2",
-                        );
-                        final tabs = DefaultTabController.of(context);
-                        return ListenableBuilder(
-                          listenable: tabs,
-                          builder: (context, _) {
-                            AppLog.instance.trace(
-                              "lib/pages/download_page.dart::_DownloadPageState.build.closure#1.closure#2.closure#1",
-                            );
-                            return AppTabStrip(
-                              children: [
-                                for (final (index, label) in const [
-                                  (0, '下载任务'),
-                                  (1, '已下载'),
-                                ])
-                                  AppTabButton(
-                                    label: label,
-                                    selected: tabs.index == index,
-                                    onPressed: () {
-                                      AppLog.instance.trace(
-                                        "lib/pages/download_page.dart::_DownloadPageState.build.closure#1.closure#2.closure#1.closure#1",
-                                      );
-                                      tabs.animateTo(index);
-                                    },
-                                  ),
-                              ],
-                            );
-                          },
-                        );
-                      },
-                    ),
-                  ),
-                  Expanded(
-                    child: TabBarView(
-                      children: [
-                        _taskList(
-                          tasks.where((task) {
-                            AppLog.instance.trace(
-                              "lib/pages/download_page.dart::_DownloadPageState.build.closure#1.closure#3",
-                            );
-                            return task.state != DownloadState.completed;
-                          }).toList(),
-                          completed,
+          child: Builder(
+            builder: (context) {
+              final tabs = DefaultTabController.of(context);
+              return Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 720),
+                  child: Column(
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: AppMetric.pageHorizontal,
                         ),
-                        _downloadedLibrary(completed),
-                      ],
-                    ),
+                        child: ListenableBuilder(
+                          listenable: tabs,
+                          builder: (context, _) => AppTabStrip(
+                            children: [
+                              // v7 第13屏：Tab 上直接给数量，进页面就知道有多少在跑。
+                              for (final (index, label) in [
+                                (0, '下载中 ${active.length}'),
+                                (1, '已下载 ${completed.length}'),
+                              ])
+                                AppTabButton(
+                                  label: label,
+                                  selected: tabs.index == index,
+                                  onPressed: () => tabs.animateTo(index),
+                                ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      ListenableBuilder(
+                        listenable: tabs,
+                        builder: (context, _) => tabs.index == 0
+                            ? _taskSummary(active)
+                            : _downloadedSummary(completed),
+                      ),
+                      Expanded(
+                        child: TabBarView(
+                          children: [
+                            _taskList(active, completed),
+                            _downloadedLibrary(completed),
+                          ],
+                        ),
+                      ),
+                    ],
                   ),
-                ],
-              ),
-            ),
+                ),
+              );
+            },
           ),
         );
       },
     );
+  }
+
+  /// v7 第13屏 Tab 下那两行：`2.4 MB/s · 剩 6 分` / `3 个任务 · 已用 1.2 GB`。
+  Widget _taskSummary(List<DownloadTask> active) {
+    final palette = AppPalette.of(context);
+    var speed = 0.0;
+    var remainingBytes = 0;
+    var used = 0;
+    for (final task in active) {
+      if (task.bytesPerSecond.isFinite && task.bytesPerSecond > 0) {
+        speed += task.bytesPerSecond;
+      }
+      final total = task.totalBytes;
+      if (total != null && total > 0) {
+        remainingBytes += (total - task.receivedBytes).clamp(0, total);
+      }
+      used += task.receivedBytes;
+    }
+    final eta = speed > 0
+        ? Duration(seconds: (remainingBytes / speed).ceil())
+        : null;
+    final left = active.isEmpty
+        ? '暂无进行中的任务'
+        : speed > 0
+        ? '${_bytes(speed.round())}/s · 剩 ${_eta(eta)}'
+        : '已暂停 · ${active.length} 个任务待下载';
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 2, 16, 8),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              left,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 11.5,
+                height: 1.3,
+                color: active.isEmpty
+                    ? palette.textFaint
+                    : palette.textSecondary,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+            ),
+          ),
+          if (active.isNotEmpty)
+            Text(
+              '${active.length} 个任务 · 已用 ${_bytes(used)}',
+              style: TextStyle(fontSize: 10, color: palette.textFaint),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _downloadedSummary(List<DownloadTask> completed) {
+    final palette = AppPalette.of(context);
+    var used = 0;
+    var seconds = 0.0;
+    for (final task in completed) {
+      used += task.receivedBytes;
+      seconds += task.track.duration;
+    }
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 2, 16, 8),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              completed.isEmpty
+                  ? '还没有下载完成的声音'
+                  : '${completed.length} 集 · ${_bytes(used)}',
+              style: TextStyle(
+                fontSize: 11.5,
+                height: 1.3,
+                color: completed.isEmpty
+                    ? palette.textFaint
+                    : palette.textSecondary,
+              ),
+            ),
+          ),
+          if (completed.isNotEmpty)
+            Text(
+              _eta(Duration(seconds: seconds.round())),
+              style: TextStyle(fontSize: 10, color: palette.textFaint),
+            ),
+        ],
+      ),
+    );
+  }
+
+  String _eta(Duration? value) {
+    if (value == null) return '—';
+    if (value.inHours >= 1) {
+      return '${value.inHours} 小时 ${value.inMinutes % 60} 分';
+    }
+    if (value.inMinutes >= 1) return '${value.inMinutes} 分';
+    return '${value.inSeconds} 秒';
   }
 
   Widget _taskCard(DownloadTask task, bool compact) {
@@ -3028,7 +3118,18 @@ class _DownloadPageState extends State<DownloadPage> {
                         _selectTasks([task]);
                       },
               )
-            : CoverImage(uri: task.track.coverUrl, size: AppMetric.coverSize),
+            : Builder(
+                builder: (context) {
+                  final cached = task.track.albumId.isEmpty
+                      ? null
+                      : widget.runtime.albumCache[task.track.albumId];
+                  return CoverImage(
+                    uri: cached?.album.coverUrl ?? task.track.displayCoverUrl,
+                    localPath: cached?.coverPath,
+                    size: AppMetric.coverSize,
+                  );
+                },
+              ),
         title: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,

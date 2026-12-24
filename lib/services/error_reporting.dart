@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:sentry_flutter/sentry_flutter.dart';
 
@@ -18,6 +19,18 @@ enum ErrorReportingStatus { unconfigured, initializing, active, failed }
 abstract final class ErrorReporting {
   static final _status = ValueNotifier(ErrorReportingStatus.unconfigured);
   static ValueListenable<ErrorReportingStatus> get status => _status;
+}
+
+// Mark the parent, not the button: Sentry starts a transaction for keyed buttons.
+class LocalOnlyInteraction extends StatelessWidget {
+  const LocalOnlyInteraction({required this.child, super.key});
+
+  static const _marker = ValueKey('xmplus.localOnly');
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) =>
+      KeyedSubtree(key: _marker, child: child);
 }
 
 const _productionDsn = String.fromEnvironment('SENTRY_DSN');
@@ -203,7 +216,9 @@ void _installErrorHandlers() {
       suppressCapture: details.silent || alreadyRecorded,
     );
     runZoned(() {
-      if (!details.silent) AppLog.instance.requestUploadPrompt();
+      // 全局不再自动弹「运行出错 / 上传日志」：这类断言、布局告警在
+      // debug 包里可能连续触发，弹窗会把整屏挡住，看起来就是闪退。
+      // 错误仍然完整记录，入口在「设置 → 运行日志」。
       if (!details.silent && !alreadyRecorded) {
         _localFatal(
           'Unhandled Flutter error',
@@ -222,7 +237,6 @@ void _installErrorHandlers() {
     }
     final recorded = AppLog.instance.errorWasRecorded(error);
     return runZoned(() {
-      AppLog.instance.requestUploadPrompt();
       if (!recorded) _localFatal('Unhandled Dart error', error, stackTrace);
       return platformDelegate?.call(error, stackTrace) ?? false;
     }, zoneValues: {_globalErrorKey: _GlobalError(suppressCapture: recorded)});
@@ -307,6 +321,24 @@ Future<void> _record(AppLogRecord record) async {
     final error = record.error;
     final hint = Hint.withMap({'xmplus.diagnostics': diagnostics});
     if (error != null) {
+      if (record.httpExchanges.isNotEmpty) {
+        for (var i = 0; i < record.httpExchanges.length; i++) {
+          hint.attachments.add(
+            SentryAttachment.fromIntList(
+              utf8.encode(record.httpExchanges[i]),
+              'http-attempt-${i + 1}.json',
+              contentType: 'application/json',
+            ),
+          );
+        }
+        hint.attachments.add(
+          SentryAttachment.fromUint8List(
+            AppLog.instance.recentLog(),
+            'recent-logs.jsonl',
+            contentType: 'application/x-ndjson',
+          ),
+        );
+      }
       await Sentry.captureException(
         error,
         stackTrace: record.stackTrace,
@@ -402,7 +434,15 @@ SentryAttribute _attribute(Object? value) => switch (value) {
 
 Breadcrumb? _beforeBreadcrumb(Breadcrumb? breadcrumb, Hint hint) {
   try {
-    if (breadcrumb == null) return null;
+    if (breadcrumb == null || AppLog.instance.isLocalOnly) return null;
+    final path = breadcrumb.data?['path'];
+    if (path is List &&
+        path.any(
+          (node) =>
+              node is Map && node['name'] == LocalOnlyInteraction._marker.value,
+        )) {
+      return null;
+    }
     final json = _clean(breadcrumb.toJson());
     return Breadcrumb.fromJson(
       _bounded({
@@ -436,6 +476,7 @@ bool _isExpectedError(Object? error, Object? diagnostics) {
       'request_cancelled',
       'login_required',
       'login_expired',
+      'insufficient_quota',
       'permission_denied',
       'content_removed',
       'rate_limited',
@@ -462,6 +503,7 @@ bool _isExpectedError(Object? error, Object? diagnostics) {
 
 SentryEvent? _beforeSend(SentryEvent event, Hint hint) {
   try {
+    if (AppLog.instance.isLocalOnly) return null;
     final global = Zone.current[_globalErrorKey] as _GlobalError?;
     if (global?.suppressCapture ?? false) return null;
     final details = hint.get(TypeCheckHint.syntheticException);
@@ -545,6 +587,7 @@ String _cleanEventText(String text) =>
 
 SentryTransaction? _beforeSendTransaction(SentryTransaction event, Hint hint) {
   try {
+    if (AppLog.instance.isLocalOnly) return null;
     return _CleanTransaction(event, _eventJson(event));
   } catch (error, stackTrace) {
     _localWarning(
@@ -558,6 +601,7 @@ SentryTransaction? _beforeSendTransaction(SentryTransaction event, Hint hint) {
 
 SentryLog? _beforeSendLog(SentryLog log, Hint hint) {
   try {
+    if (AppLog.instance.isLocalOnly) return null;
     final clean = _clean(log.toJson());
     final budget = _JsonBudget(_diagnosticBytes - 128);
     final payload = <String, dynamic>{};

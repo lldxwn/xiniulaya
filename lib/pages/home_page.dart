@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
@@ -7,7 +8,8 @@ import '../api/xmly_experience.dart';
 import '../api/xmly_client.dart';
 import '../common/theme.dart';
 import '../common/widgets/app_empty_state.dart';
-import '../common/widgets/app_segmented_tabs.dart';
+import '../common/widgets/app_icon.dart';
+import '../common/widgets/local_panel.dart';
 import '../common/widgets/app_top_bar.dart';
 import '../common/widgets/content_cross_fade.dart';
 import '../common/widgets/logged_network_image.dart';
@@ -19,6 +21,8 @@ import 'discovery_browse_page.dart';
 import 'home_album_section.dart';
 import 'home_browse_page.dart';
 import 'home_ranking_section.dart';
+import 'home_section_page.dart';
+import 'search_page.dart';
 
 void _recordHomeError(
   String operation,
@@ -68,11 +72,13 @@ class HomePage extends StatefulWidget {
     required this.runtime,
     required this.onDownload,
     required this.onPlayAlbum,
+    this.onOpenPlayer,
     super.key,
   });
   final AppRuntime runtime;
   final TrackDownload onDownload;
   final AlbumPlayback onPlayAlbum;
+  final VoidCallback? onOpenPlayer;
 
   @override
   State<HomePage> createState() {
@@ -437,13 +443,10 @@ class _HomePageState extends State<HomePage> {
           AppLog.instance.trace(
             "lib/pages/home_page.dart::_HomePageState._search.closure#1",
           );
-          return Scaffold(
-            appBar: AppTopBar(title: '搜索'),
-            body: DiscoveryPage(
-              runtime: widget.runtime,
-              onDownload: widget.onDownload,
-              onPlayAlbum: widget.onPlayAlbum,
-            ),
+          return GlobalSearchPage(
+            runtime: widget.runtime,
+            onDownload: widget.onDownload,
+            onPlayAlbum: widget.onPlayAlbum,
           );
         },
       ),
@@ -517,21 +520,7 @@ class _HomePageState extends State<HomePage> {
     return Column(
       children: [
         _discoveryHeader(),
-        ValueListenableBuilder<double>(
-          valueListenable: _sectionProgress,
-          builder: (context, progress, _) {
-            AppLog.instance.trace(
-              'lib/pages/home_page.dart::_HomePageState.build.closure#1',
-            );
-            return AppSegmentedTabs(
-              key: const ValueKey('discoverySections'),
-              labels: const ['推荐', '分类', '排行'],
-              progress: progress,
-              selected: _section,
-              onSelected: _openSection,
-            );
-          },
-        ),
+        _sectionTabs(),
         Expanded(
           child: PageView(
             key: const ValueKey('discoverySectionsPager'),
@@ -591,6 +580,8 @@ class _HomePageState extends State<HomePage> {
             child: _HomeFeed(
               key: ObjectKey(_content ?? _error ?? 'initial-home'),
               content: _content,
+              runtime: widget.runtime,
+              onOpenPlayer: widget.onOpenPlayer,
               client: widget.runtime.client,
               categoryId:
                   _channels
@@ -638,124 +629,174 @@ class _HomePageState extends State<HomePage> {
   /// It used to trail the section tabs, which forced the three tabs to share
   /// width with a 108dp label. Moving it up keeps 推荐 / 分类 / 排行 exactly
   /// equal and leaves the whole 84dp header for content.
-  Widget _channelSwitcher() {
+  /// v7 第04屏频道条：15px 文字、当前 600 墨色 + 18×2 朱砂下划线，
+  /// 右侧「切换频道 ⌄」10px。
+  Widget _sectionTabs() {
     AppLog.instance.trace(
-      'lib/pages/home_page.dart::_HomePageState._channelSwitcher',
+      'lib/pages/home_page.dart::_HomePageState._sectionTabs',
     );
-    final tabsCurrent = _tabsPageId == _pageId;
-    final channelCount = _channels.length;
-    final tabCount = tabsCurrent ? _tabs.length : 0;
-    if (channelCount <= 1 && tabCount <= 1) return const SizedBox.shrink();
-    HomeChannel? channel;
-    for (final item in _channels) {
-      if (item.pageId == _pageId) {
-        channel = item;
-        break;
-      }
-    }
-    HomeTab? tab;
-    if (tabsCurrent) {
-      for (final item in _tabs) {
-        if (item.tabId == _tabId) {
-          tab = item;
-          break;
-        }
-      }
-    }
     final palette = AppPalette.of(context);
-    final title = channel?.title;
-    final label = title == null
-        ? tab?.title ?? ''
-        : tab == null
-        ? title
-        : '$title · ${tab.title}';
-    if (label.isEmpty) return const SizedBox.shrink();
-    return PopupMenuButton<String>(
-      key: const ValueKey('homeChannelFilter'),
-      tooltip: '切换频道',
-      position: PopupMenuPosition.under,
-      onSelected: _selectFilter,
-      itemBuilder: (context) {
-        AppLog.instance.trace(
-          'lib/pages/home_page.dart::_HomePageState._channelSwitcher.closure#1',
-        );
-        return <PopupMenuEntry<String>>[
-          if (channelCount > 1)
-            for (final item in _channels)
-              CheckedPopupMenuItem<String>(
-                value: 'channel:${item.pageId}',
-                checked: item.pageId == _pageId,
-                child: Text(
-                  item.title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
+    const labels = ['推荐', '分类', '排行'];
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 0, 12, 8),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.baseline,
+        textBaseline: TextBaseline.alphabetic,
+        children: [
+          for (var i = 0; i < labels.length; i++)
+            GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () => _openSection(i),
+              child: Padding(
+                padding: EdgeInsets.only(
+                  right: i == labels.length - 1 ? 0 : 18,
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      labels[i],
+                      style: TextStyle(
+                        fontSize: 15,
+                        height: 1.2,
+                        fontWeight: i == _section
+                            ? FontWeight.w600
+                            : FontWeight.w400,
+                        color: i == _section
+                            ? palette.textPrimary
+                            : palette.textFaint,
+                      ),
+                    ),
+                    const SizedBox(height: 5),
+                    Container(
+                      width: 18,
+                      height: 2,
+                      decoration: BoxDecoration(
+                        color: i == _section
+                            ? palette.accent
+                            : Colors.transparent,
+                        borderRadius: BorderRadius.circular(1),
+                      ),
+                    ),
+                  ],
                 ),
               ),
-          if (channelCount > 1 && tabCount > 1) const PopupMenuDivider(),
-          if (tabCount > 1)
-            for (final item in _tabs)
-              CheckedPopupMenuItem<String>(
-                value: 'tab:${item.tabId}',
-                checked: item.tabId == _tabId,
-                child: Text(
-                  item.title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
+            ),
+          const Spacer(),
+          if (_section == 0 && _channels.length > 1)
+            GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: _channelMenu,
+              child: Padding(
+                padding: const EdgeInsets.only(left: 6, bottom: 3),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      '切换频道',
+                      style: TextStyle(
+                        fontSize: 10,
+                        height: 1.2,
+                        color: palette.textFaint,
+                      ),
+                    ),
+                    const SizedBox(width: 3),
+                    AppIcon('i-down', size: 14, color: palette.textFaint),
+                  ],
                 ),
               ),
-        ];
-      },
-      icon: Icon(
-        Icons.swap_horiz_rounded,
-        size: 21,
-        color: palette.textSecondary,
+            ),
+        ],
       ),
     );
   }
 
-  /// Applies a [PopupMenuButton] value from [_channelSwitcher].
-  void _selectFilter(String value) {
+  /// v7 第04屏频道条右侧的「切换频道」：列出真实频道，选中即换内容。
+  void _channelMenu() {
     AppLog.instance.trace(
-      'lib/pages/home_page.dart::_HomePageState._selectFilter',
+      "lib/pages/home_page.dart::_HomePageState._channelMenu",
     );
-    if (value.startsWith('channel:')) {
-      final pageId = int.tryParse(value.substring('channel:'.length));
-      if (pageId == null || pageId == _pageId) return;
-      _loadHome(pageId);
-      return;
-    }
-    if (!value.startsWith('tab:')) return;
-    final pageId = _pageId;
-    final tabId = int.tryParse(value.substring('tab:'.length));
-    if (pageId == null || tabId == null || tabId == _tabId) return;
-    if (_tabsPageId != pageId) return;
-    _loadHome(pageId, tabId: tabId);
+    final palette = AppPalette.of(context);
+    showLocalPanel<void>(
+      context: context,
+      title: '切换频道',
+      height: math.min(520, 120.0 + _channels.length * 52),
+      builder: (sheetContext) => ListView.builder(
+        padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+        itemCount: _channels.length,
+        itemBuilder: (context, index) {
+          final channel = _channels[index];
+          final selected = channel.pageId == _pageId;
+          return InkWell(
+            borderRadius: BorderRadius.circular(11),
+            onTap: () {
+              Navigator.of(sheetContext).maybePop();
+              if (selected) return;
+              _loadHome(channel.pageId);
+            },
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 10),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      channel.title,
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        height: 1.3,
+                        fontWeight: selected
+                            ? FontWeight.w600
+                            : FontWeight.w400,
+                        color: selected ? palette.accent : palette.textPrimary,
+                      ),
+                    ),
+                  ),
+                  if (selected)
+                    AppIcon('i-check', size: 16, color: palette.accent),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
   }
 
   Widget _discoveryHeader() {
     AppLog.instance.trace(
       "lib/pages/home_page.dart::_HomePageState._discoveryHeader",
     );
+    final palette = AppPalette.of(context);
+    // v7 第04屏 nav：左侧品牌「喜牛拉雅」16/600 + 右侧两个 38×38 iconbtn。
     return AppTopBar(
-      title: '发现',
+      title: '喜牛拉雅',
       actions: [
-        _channelSwitcher(),
         IconButton(
           key: const ValueKey('homeSearch'),
           tooltip: '搜索',
           onPressed: _search,
-          icon: const Icon(Icons.search_rounded, size: 21),
+          icon: AppIcon('i-search', size: 20, color: palette.textPrimary),
         ),
         IconButton(
-          key: const ValueKey('homeBrowseAlbums'),
-          tooltip: '全部专辑',
+          key: const ValueKey('homeNotifications'),
+          tooltip: '通知',
           onPressed: () {
             AppLog.instance.trace(
               "lib/pages/home_page.dart::_HomePageState._discoveryHeader.closure#1",
             );
-            _openBrowse();
+            showLocalPanel<void>(
+              context: context,
+              title: '通知',
+              height: 420,
+              builder: (_) => Center(
+                child: Text(
+                  '暂无新通知',
+                  style: TextStyle(fontSize: 12.5, color: palette.textFaint),
+                ),
+              ),
+            );
           },
-          icon: const Icon(Icons.grid_view_rounded, size: 20),
+          icon: AppIcon('i-bell', size: 20, color: palette.textPrimary),
         ),
       ],
     );
@@ -765,6 +806,8 @@ class _HomePageState extends State<HomePage> {
 class _HomeFeed extends StatefulWidget {
   const _HomeFeed({
     required this.content,
+    required this.runtime,
+    required this.onOpenPlayer,
     required this.client,
     required this.categoryId,
     required this.busy,
@@ -778,6 +821,8 @@ class _HomeFeed extends StatefulWidget {
   });
 
   final HomeContent? content;
+  final AppRuntime runtime;
+  final VoidCallback? onOpenPlayer;
   final XmlyClient client;
   final int categoryId;
   final bool busy;
@@ -877,6 +922,7 @@ class _HomeFeedState extends State<_HomeFeed> {
                       child: AppEmptyState(
                         icon: Icons.explore_off_outlined,
                         title: '这个频道暂时没有推荐',
+                        scrollable: false,
                       ),
                     ),
                   if (widget.content != null)
@@ -885,25 +931,44 @@ class _HomeFeedState extends State<_HomeFeed> {
                       ignoring: widget.busy,
                       sliver: SliverMainAxisGroup(
                         slivers: [
+                          SliverToBoxAdapter(
+                            child: ListenableBuilder(
+                              listenable: widget.runtime,
+                              builder: (context, _) => _ContinueCard(
+                                runtime: widget.runtime,
+                                onOpenPlayer: widget.onOpenPlayer,
+                              ),
+                            ),
+                          ),
                           if (widget.content != null)
                             HomeRankingSection(
                               client: widget.client,
                               categoryId: widget.categoryId,
                               onOpenAlbum: widget.onOpenAlbum,
                             ),
-                          for (final section in sections)
+                          for (final (index, section) in sections.indexed)
                             HomeAlbumSection(
                               section: section,
+                              headingOverride: index == 0 ? '换一批' : null,
                               onOpenAlbum: widget.onOpenAlbum,
-                              moreLabel: '全部专辑',
-                              onMore: section.moreCategoryId == null
-                                  ? null
-                                  : () {
-                                      AppLog.instance.trace(
-                                        "lib/pages/home_page.dart::_HomeFeedState.build.closure#2",
-                                      );
-                                      return widget.onBrowse(section);
-                                    },
+                              moreLabel: index == 0 ? '全部专辑' : '更多',
+                              onMore: () {
+                                AppLog.instance.trace(
+                                  "lib/pages/home_page.dart::_HomeFeedState.build.closure#2",
+                                );
+                                if (section.moreCategoryId != null) {
+                                  widget.onBrowse(section);
+                                  return;
+                                }
+                                Navigator.of(context).push(
+                                  MaterialPageRoute<void>(
+                                    builder: (_) => HomeSectionPage(
+                                      section: section,
+                                      onOpenAlbum: widget.onOpenAlbum ?? (_) {},
+                                    ),
+                                  ),
+                                );
+                              },
                             ),
                         ],
                       ),
@@ -956,4 +1021,127 @@ class _KeepAlivePageState extends State<_KeepAlivePage>
 String _safeError(Object error) {
   AppLog.instance.trace("lib/pages/home_page.dart::_safeError");
   return error is XmlyException ? error.message : '加载失败，请稍后重试';
+}
+
+/// v7 第03/04屏「继续收听」：只留一条，白卡 + 50 封面 + 34 播放键。
+class _ContinueCard extends StatelessWidget {
+  const _ContinueCard({required this.runtime, this.onOpenPlayer});
+
+  final AppRuntime runtime;
+  final VoidCallback? onOpenPlayer;
+
+  @override
+  Widget build(BuildContext context) {
+    final player = runtime.player;
+    final track = player.current;
+    if (track == null) return const SizedBox.shrink();
+    final palette = AppPalette.of(context);
+    final duration = player.duration;
+    final position = player.position;
+    final remaining = duration - position;
+    final progress = duration > 0 ? (position / duration).clamp(0.0, 1.0) : 0.0;
+    final meta = [
+      if (track.artist.isNotEmpty)
+        track.artist
+      else if (track.album.isNotEmpty)
+        track.album,
+      remaining > 0 ? '剩 ${(remaining / 60).ceil()} 分钟' : '已听完',
+    ].join(' · ');
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 4),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(13),
+        onTap: onOpenPlayer,
+        child: Container(
+          padding: const EdgeInsets.all(9),
+          decoration: BoxDecoration(
+            color: palette.surface,
+            borderRadius: BorderRadius.circular(13),
+            border: Border.all(color: palette.hairline),
+          ),
+          child: Row(
+            children: [
+              AppCoverImage(
+                uri: track.displayCoverUrl,
+                size: 50,
+                borderRadius: BorderRadius.circular(10),
+                fallback: Icon(
+                  Icons.album_outlined,
+                  size: 20,
+                  color: palette.textFaint,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      track.title.isEmpty ? '继续收听' : track.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        height: 1.3,
+                        fontWeight: FontWeight.w600,
+                        color: palette.textPrimary,
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      meta,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 10,
+                        height: 1.3,
+                        color: palette.textFaint,
+                      ),
+                    ),
+                    const SizedBox(height: 5),
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(2),
+                      child: LinearProgressIndicator(
+                        value: progress,
+                        minHeight: 3,
+                        backgroundColor: palette.sunken,
+                        valueColor: AlwaysStoppedAnimation(palette.textPrimary),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 10),
+              SizedBox(
+                width: 34,
+                height: 34,
+                child: Material(
+                  color: palette.textPrimary,
+                  shape: const CircleBorder(),
+                  child: InkWell(
+                    customBorder: const CircleBorder(),
+                    onTap: () {
+                      if (player.playing) {
+                        player.pause();
+                      } else {
+                        player.resume();
+                      }
+                    },
+                    child: Center(
+                      child: AppIcon(
+                        player.playing ? 'i-pause' : 'i-play',
+                        size: 14,
+                        color: palette.onAccent,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 }

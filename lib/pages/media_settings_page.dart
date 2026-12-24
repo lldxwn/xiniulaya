@@ -4,8 +4,10 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
 
-import '../common/widgets/adaptive_text.dart';
+import '../common/theme.dart';
+import '../common/widgets/app_controls.dart';
 import '../common/widgets/app_top_bar.dart';
+import '../common/widgets/app_toast.dart';
 import '../models/xmly_models.dart';
 import '../services/app_runtime.dart';
 import '../services/app_log.dart';
@@ -13,8 +15,16 @@ import '../services/media_processor.dart';
 import '../storage/app_storage.dart';
 
 class MediaSettingsPage extends StatefulWidget {
-  const MediaSettingsPage({required this.runtime, super.key});
+  const MediaSettingsPage({
+    required this.runtime,
+    this.embedded = false,
+    super.key,
+  });
   final AppRuntime runtime;
+
+  /// 宽屏（设置页右侧分栏）外层没有导航栏，需要页内标题；
+  /// 窄屏是一个带 AppTopBar 的路由，再画一遍标题就重复了。
+  final bool embedded;
 
   @override
   State<MediaSettingsPage> createState() {
@@ -39,8 +49,36 @@ class _MediaSettingsPageState extends State<MediaSettingsPage> {
   final _ffprobe = TextEditingController();
   String _format = 'original';
   int _bitrate = 64;
-  bool _tags = true, _cover = false, _busy = false;
+  bool _tags = true, _cover = false;
+  bool _checking = false, _saving = false, _picking = false;
+  int _checkGeneration = 0;
+  String _savedFormat = 'original', _savedFfmpeg = '', _savedFfprobe = '';
+  int _savedBitrate = 64;
+  bool _savedTags = true, _savedCover = false;
   String? _error, _status;
+
+  bool get _busy => _checking || _saving || _picking;
+
+  bool get _dirty =>
+      _format != _savedFormat ||
+      _bitrate != _savedBitrate ||
+      _tags != _savedTags ||
+      _cover != _savedCover ||
+      _ffmpeg.text.trim() != _savedFfmpeg ||
+      _ffprobe.text.trim() != _savedFfprobe;
+
+  void _snapshot() {
+    _savedFormat = _format;
+    _savedBitrate = _bitrate;
+    _savedTags = _tags;
+    _savedCover = _cover;
+    _savedFfmpeg = _ffmpeg.text.trim();
+    _savedFfprobe = _ffprobe.text.trim();
+  }
+
+  void _notify(String message) {
+    if (mounted) AppToast.show(context, message);
+  }
 
   @override
   void initState() {
@@ -76,6 +114,7 @@ class _MediaSettingsPageState extends State<MediaSettingsPage> {
     _ffprobe.text = !Platform.isAndroid && media['ffprobePath'] is String
         ? media['ffprobePath'] as String
         : '';
+    _snapshot();
   }
 
   @override
@@ -135,7 +174,7 @@ class _MediaSettingsPageState extends State<MediaSettingsPage> {
           "lib/pages/media_settings_page.dart::_MediaSettingsPageState._pick.closure#1.closure#1",
         );
 
-        _busy = true;
+        _picking = true;
         _error = null;
         _status = null;
       });
@@ -176,7 +215,7 @@ class _MediaSettingsPageState extends State<MediaSettingsPage> {
             AppLog.instance.trace(
               "lib/pages/media_settings_page.dart::_MediaSettingsPageState._pick.closure#1.closure#4",
             );
-            _busy = false;
+            _picking = false;
           });
       }
     });
@@ -187,17 +226,14 @@ class _MediaSettingsPageState extends State<MediaSettingsPage> {
       "lib/pages/media_settings_page.dart::_MediaSettingsPageState._checkTools",
     );
     return AppLog.instance.runWithErrorScope(() async {
-      AppLog.instance.trace(
-        "lib/pages/media_settings_page.dart::_MediaSettingsPageState._checkTools.closure#1",
-      );
-
-      if (_busy || !_form.currentState!.validate()) return;
+      if (_checking) return;
+      if (!_form.currentState!.validate()) {
+        _notify('请先修正工具路径');
+        return;
+      }
+      final generation = ++_checkGeneration;
       setState(() {
-        AppLog.instance.trace(
-          "lib/pages/media_settings_page.dart::_MediaSettingsPageState._checkTools.closure#1.closure#1",
-        );
-
-        _busy = true;
+        _checking = true;
         _error = null;
         _status = null;
       });
@@ -209,22 +245,17 @@ class _MediaSettingsPageState extends State<MediaSettingsPage> {
               ? null
               : _ffprobe.text.trim(),
         ).checkTools();
-        if (mounted)
-          setState(() {
-            AppLog.instance.trace(
-              "lib/pages/media_settings_page.dart::_MediaSettingsPageState._checkTools.closure#1.closure#2",
-            );
-            _status = '工具版本检查通过';
-          });
+        if (!mounted || generation != _checkGeneration) return;
+        setState(() {
+          _status = '工具版本检查通过';
+        });
+        _notify('FFmpeg / FFprobe 版本检查通过');
       } on FormatException catch (error) {
-        if (mounted)
-          setState(() {
-            AppLog.instance.trace(
-              "lib/pages/media_settings_page.dart::_MediaSettingsPageState._checkTools.closure#1.closure#3",
-            );
-            _error = error.message;
-          });
+        if (!mounted || generation != _checkGeneration) return;
+        setState(() => _error = error.message);
+        _notify('检查失败：${error.message}');
       } on XmlyException catch (error, stack) {
+        if (!mounted || generation != _checkGeneration) return;
         if (!AppLog.instance.errorWasRecorded(error)) {
           AppLog.instance.write(
             AppLogLevel.warning,
@@ -235,14 +266,10 @@ class _MediaSettingsPageState extends State<MediaSettingsPage> {
             promptUser: false,
           );
         }
-        if (mounted)
-          setState(() {
-            AppLog.instance.trace(
-              "lib/pages/media_settings_page.dart::_MediaSettingsPageState._checkTools.closure#1.closure#4",
-            );
-            _error = error.message;
-          });
+        setState(() => _error = error.message);
+        _notify('检查失败：${error.message}');
       } catch (error, stack) {
+        if (!mounted || generation != _checkGeneration) return;
         if (!AppLog.instance.errorWasRecorded(error)) {
           AppLog.instance.write(
             AppLogLevel.warning,
@@ -253,21 +280,12 @@ class _MediaSettingsPageState extends State<MediaSettingsPage> {
             promptUser: false,
           );
         }
-        if (mounted)
-          setState(() {
-            AppLog.instance.trace(
-              "lib/pages/media_settings_page.dart::_MediaSettingsPageState._checkTools.closure#1.closure#5",
-            );
-            _error = '工具检查失败，请检查路径和执行权限';
-          });
+        setState(() => _error = '工具检查失败，请检查路径和执行权限');
+        _notify('工具检查失败，请检查路径和执行权限');
       } finally {
-        if (mounted)
-          setState(() {
-            AppLog.instance.trace(
-              "lib/pages/media_settings_page.dart::_MediaSettingsPageState._checkTools.closure#1.closure#6",
-            );
-            _busy = false;
-          });
+        if (mounted && generation == _checkGeneration) {
+          setState(() => _checking = false);
+        }
       }
     });
   }
@@ -281,13 +299,13 @@ class _MediaSettingsPageState extends State<MediaSettingsPage> {
         "lib/pages/media_settings_page.dart::_MediaSettingsPageState._save.closure#1",
       );
 
-      if (_busy || !_form.currentState!.validate()) return;
+      if (_saving) return;
+      if (!_form.currentState!.validate()) {
+        _notify('请先修正工具路径');
+        return;
+      }
       setState(() {
-        AppLog.instance.trace(
-          "lib/pages/media_settings_page.dart::_MediaSettingsPageState._save.closure#1.closure#1",
-        );
-
-        _busy = true;
+        _saving = true;
         _error = null;
         _status = null;
       });
@@ -332,21 +350,18 @@ class _MediaSettingsPageState extends State<MediaSettingsPage> {
           tags['cover'] = _cover;
         });
         widget.runtime.changed();
-        if (mounted)
+        if (mounted) {
           setState(() {
-            AppLog.instance.trace(
-              "lib/pages/media_settings_page.dart::_MediaSettingsPageState._save.closure#1.closure#3",
-            );
-            _status = '已保存';
+            _snapshot();
+            _status = '设置已保存';
           });
+          _notify('设置已保存');
+        }
       } on FormatException catch (error) {
-        if (mounted)
-          setState(() {
-            AppLog.instance.trace(
-              "lib/pages/media_settings_page.dart::_MediaSettingsPageState._save.closure#1.closure#4",
-            );
-            _error = error.message;
-          });
+        if (mounted) {
+          setState(() => _error = error.message);
+          _notify('保存失败：${error.message}');
+        }
       } catch (error, stack) {
         if (!(error is StorageException &&
                 const {'too_large', 'secret_in_state'}.contains(error.code)) &&
@@ -369,16 +384,39 @@ class _MediaSettingsPageState extends State<MediaSettingsPage> {
             if (writing) _reload();
             _error = '设置保存失败，原值已保留';
           });
+        _notify('设置保存失败，原值已保留');
       } finally {
         if (mounted)
           setState(() {
             AppLog.instance.trace(
               "lib/pages/media_settings_page.dart::_MediaSettingsPageState._save.closure#1.closure#6",
             );
-            _busy = false;
+            _saving = false;
           });
       }
     });
+  }
+
+  void _cancel() {
+    if (_saving) return;
+    final dirty = _dirty;
+    _checkGeneration++;
+    if (dirty) {
+      setState(() {
+        _form.currentState?.reset();
+        _reload();
+        _error = null;
+        _status = null;
+        _checking = false;
+      });
+    } else if (_checking) {
+      setState(() => _checking = false);
+    }
+    if (Navigator.of(context).canPop()) {
+      Navigator.of(context).pop();
+      return;
+    }
+    _notify(dirty ? '已恢复上次保存的设置' : '当前没有未保存的修改');
   }
 
   Widget _toolField(String name, TextEditingController controller) {
@@ -441,6 +479,7 @@ class _MediaSettingsPageState extends State<MediaSettingsPage> {
     AppLog.instance.trace(
       "lib/pages/media_settings_page.dart::_MediaSettingsPageState.build",
     );
+    final palette = AppPalette.of(context);
     return Form(
       key: _form,
       child: Center(
@@ -451,178 +490,259 @@ class _MediaSettingsPageState extends State<MediaSettingsPage> {
               MediaQuery.sizeOf(context).width < 320 ? 8 : 16,
             ),
             children: [
-              AdaptiveText(
-                '媒体处理',
-                style: Theme.of(context).textTheme.headlineSmall,
+              if (!widget.embedded)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(2, 6, 2, 4),
+                  child: Text(
+                    '媒体处理',
+                    style: TextStyle(
+                      fontSize: 22,
+                      height: 1.28,
+                      fontWeight: FontWeight.w600,
+                      letterSpacing: -.2,
+                      color: palette.textPrimary,
+                    ),
+                  ),
+                ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(2, 0, 2, 16),
+                child: Text(
+                  '转码输出格式、码率与标签',
+                  style: TextStyle(fontSize: 11.5, color: palette.textFaint),
+                ),
               ),
-              const SizedBox(height: 20),
-              if (_busy) const LinearProgressIndicator(),
               if (_error != null)
-                Text(
-                  _error!,
-                  key: const ValueKey('mediaError'),
-                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  child: Container(
+                    padding: const EdgeInsets.all(11),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFFDF3F2),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: const Color(0xFFB03A32).withValues(alpha: .14),
+                      ),
+                    ),
+                    child: Text(
+                      _error!,
+                      key: const ValueKey('mediaError'),
+                      style: const TextStyle(
+                        fontSize: 12,
+                        height: 1.6,
+                        color: Color(0xFF9E3329),
+                      ),
+                    ),
+                  ),
                 ),
               if (_status != null)
-                Text(_status!, key: const ValueKey('mediaStatus')),
-              DropdownButtonFormField<String>(
-                key: ValueKey('format:$_format'),
-                initialValue: _format,
-                isExpanded: true,
-                decoration: const InputDecoration(labelText: '输出格式'),
-                items: _formats.entries.map((entry) {
-                  AppLog.instance.trace(
-                    "lib/pages/media_settings_page.dart::_MediaSettingsPageState.build.closure#1",
-                  );
-                  return DropdownMenuItem(
-                    value: entry.key,
-                    child: Text(entry.value),
-                  );
-                }).toList(),
-                onChanged: _busy
-                    ? null
-                    : (value) {
-                        AppLog.instance.trace(
-                          "lib/pages/media_settings_page.dart::_MediaSettingsPageState.build.closure#2",
-                        );
-
-                        if (value != null)
-                          setState(() {
-                            AppLog.instance.trace(
-                              "lib/pages/media_settings_page.dart::_MediaSettingsPageState.build.closure#2.closure#1",
-                            );
-
-                            _format = value;
-                            _status = null;
-                          });
-                      },
-              ),
-              if (const {'mp3', 'm4a', 'm4b'}.contains(_format)) ...[
-                const SizedBox(height: 16),
-                DropdownButtonFormField<int>(
-                  key: ValueKey('bitrate:$_bitrate'),
-                  initialValue: _bitrate,
-                  isExpanded: true,
-                  decoration: const InputDecoration(labelText: '码率'),
-                  items: _bitrates.map((value) {
-                    AppLog.instance.trace(
-                      "lib/pages/media_settings_page.dart::_MediaSettingsPageState.build.closure#3",
-                    );
-                    return DropdownMenuItem(
-                      value: value,
-                      child: Text('$value kbps'),
-                    );
-                  }).toList(),
-                  onChanged: _busy
-                      ? null
-                      : (value) {
-                          AppLog.instance.trace(
-                            "lib/pages/media_settings_page.dart::_MediaSettingsPageState.build.closure#4",
-                          );
-
-                          if (value != null)
-                            setState(() {
-                              AppLog.instance.trace(
-                                "lib/pages/media_settings_page.dart::_MediaSettingsPageState.build.closure#4.closure#1",
-                              );
-
-                              _bitrate = value;
-                              _status = null;
-                            });
-                        },
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  child: Text(
+                    _status!,
+                    key: const ValueKey('mediaStatus'),
+                    style: TextStyle(
+                      fontSize: 12,
+                      height: 1.5,
+                      color: palette.textSecondary,
+                    ),
+                  ),
                 ),
-              ],
-              const SizedBox(height: 16),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('写入标签'),
-                value: _tags,
-                onChanged: _busy
-                    ? null
-                    : (value) {
+              AppGroup(
+                title: '输出',
+                children: [
+                  AppFieldRow(
+                    title: '输出格式',
+                    child: DropdownButton<String>(
+                      key: ValueKey('format:$_format'),
+                      value: _format,
+                      isDense: true,
+                      underline: const SizedBox.shrink(),
+                      borderRadius: BorderRadius.circular(8),
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w500,
+                        color: palette.textPrimary,
+                      ),
+                      items: _formats.entries.map((entry) {
                         AppLog.instance.trace(
-                          "lib/pages/media_settings_page.dart::_MediaSettingsPageState.build.closure#5",
+                          "lib/pages/media_settings_page.dart::_MediaSettingsPageState.build.closure#1",
                         );
-                        setState(() {
+                        return DropdownMenuItem(
+                          value: entry.key,
+                          child: Text(entry.value),
+                        );
+                      }).toList(),
+                      onChanged: _busy
+                          ? null
+                          : (value) {
+                              AppLog.instance.trace(
+                                "lib/pages/media_settings_page.dart::_MediaSettingsPageState.build.closure#2",
+                              );
+                              if (value != null)
+                                setState(() {
+                                  AppLog.instance.trace(
+                                    "lib/pages/media_settings_page.dart::_MediaSettingsPageState.build.closure#2.closure#1",
+                                  );
+                                  _format = value;
+                                  _status = null;
+                                });
+                            },
+                    ),
+                  ),
+                  if (const {'mp3', 'm4a', 'm4b'}.contains(_format))
+                    AppFieldRow(
+                      title: '码率',
+                      child: DropdownButton<int>(
+                        key: ValueKey('bitrate:$_bitrate'),
+                        value: _bitrate,
+                        isDense: true,
+                        underline: const SizedBox.shrink(),
+                        borderRadius: BorderRadius.circular(8),
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w500,
+                          color: palette.textPrimary,
+                        ),
+                        items: _bitrates.map((value) {
                           AppLog.instance.trace(
-                            "lib/pages/media_settings_page.dart::_MediaSettingsPageState.build.closure#5.closure#1",
+                            "lib/pages/media_settings_page.dart::_MediaSettingsPageState.build.closure#3",
                           );
-
-                          _tags = value;
-                          _status = null;
-                        });
-                      },
+                          return DropdownMenuItem(
+                            value: value,
+                            child: Text('$value kbps'),
+                          );
+                        }).toList(),
+                        onChanged: _busy
+                            ? null
+                            : (value) {
+                                AppLog.instance.trace(
+                                  "lib/pages/media_settings_page.dart::_MediaSettingsPageState.build.closure#4",
+                                );
+                                if (value != null)
+                                  setState(() {
+                                    AppLog.instance.trace(
+                                      "lib/pages/media_settings_page.dart::_MediaSettingsPageState.build.closure#4.closure#1",
+                                    );
+                                    _bitrate = value;
+                                    _status = null;
+                                  });
+                              },
+                      ),
+                    ),
+                ],
               ),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('嵌入封面'),
-                value: _cover,
-                onChanged: _busy
-                    ? null
-                    : (value) {
-                        AppLog.instance.trace(
-                          "lib/pages/media_settings_page.dart::_MediaSettingsPageState.build.closure#6",
-                        );
-                        setState(() {
-                          AppLog.instance.trace(
-                            "lib/pages/media_settings_page.dart::_MediaSettingsPageState.build.closure#6.closure#1",
-                          );
-
-                          _cover = value;
-                          _status = null;
-                        });
-                      },
+              const SizedBox(height: 12),
+              AppGroup(
+                title: '标签',
+                children: [
+                  AppFieldRow(
+                    title: '写入标签',
+                    caption: '曲名、作者、专辑等字段',
+                    child: Switch(
+                      value: _tags,
+                      onChanged: _busy
+                          ? null
+                          : (value) {
+                              AppLog.instance.trace(
+                                "lib/pages/media_settings_page.dart::_MediaSettingsPageState.build.closure#5",
+                              );
+                              setState(() {
+                                AppLog.instance.trace(
+                                  "lib/pages/media_settings_page.dart::_MediaSettingsPageState.build.closure#5.closure#1",
+                                );
+                                _tags = value;
+                                _status = null;
+                              });
+                            },
+                    ),
+                  ),
+                  AppFieldRow(
+                    title: '嵌入封面',
+                    child: Switch(
+                      value: _cover,
+                      onChanged: _busy
+                          ? null
+                          : (value) {
+                              AppLog.instance.trace(
+                                "lib/pages/media_settings_page.dart::_MediaSettingsPageState.build.closure#6",
+                              );
+                              setState(() {
+                                AppLog.instance.trace(
+                                  "lib/pages/media_settings_page.dart::_MediaSettingsPageState.build.closure#6.closure#1",
+                                );
+                                _cover = value;
+                                _status = null;
+                              });
+                            },
+                    ),
+                  ),
+                ],
               ),
               if (Platform.isAndroid)
-                const Padding(
-                  padding: EdgeInsets.only(top: 16),
-                  child: Text('Android 使用安装包随附的 FFmpeg / FFprobe，无需设置桌面工具路径。'),
+                Padding(
+                  padding: const EdgeInsets.only(top: 16),
+                  child: Text(
+                    'Android 使用安装包随附的 FFmpeg / FFprobe，无需设置桌面工具路径。',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      height: 1.5,
+                      color: palette.textFaint,
+                    ),
+                  ),
                 )
               else ...[
-                _toolField('FFmpeg', _ffmpeg),
-                _toolField('FFprobe', _ffprobe),
-              ],
-              const SizedBox(height: 16),
-              Align(
-                alignment: Alignment.centerLeft,
-                child: OutlinedButton(
-                  key: const ValueKey('checkMediaTools'),
-                  onPressed: _busy ? null : _checkTools,
-                  child: const Text('检查工具版本'),
+                const SizedBox(height: 12),
+                AppGroup(
+                  title: '工具路径',
+                  children: [
+                    _toolField('FFmpeg', _ffmpeg),
+                    _toolField('FFprobe', _ffprobe),
+                  ],
                 ),
-              ),
+              ],
               const SizedBox(height: 16),
               Wrap(
                 spacing: 8,
                 runSpacing: 8,
                 children: [
+                  OutlinedButton.icon(
+                    key: const ValueKey('checkMediaTools'),
+                    onPressed: _checking ? null : _checkTools,
+                    icon: _checking
+                        ? const SizedBox.square(
+                            dimension: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.fact_check_outlined, size: 18),
+                    label: Text(_checking ? '检查中…' : '检查工具版本'),
+                  ),
                   FilledButton(
                     key: const ValueKey('saveMedia'),
-                    onPressed: _busy ? null : _save,
-                    child: const Text('保存'),
+                    onPressed: _saving ? null : _save,
+                    child: _saving
+                        ? const Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              SizedBox.square(
+                                dimension: 16,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              ),
+                              SizedBox(width: 8),
+                              Text('保存中…'),
+                            ],
+                          )
+                        : const Text('保存'),
                   ),
                   TextButton(
-                    onPressed: _busy
-                        ? null
-                        : () {
-                            AppLog.instance.trace(
-                              "lib/pages/media_settings_page.dart::_MediaSettingsPageState.build.closure#7",
-                            );
-                            setState(() {
-                              AppLog.instance.trace(
-                                "lib/pages/media_settings_page.dart::_MediaSettingsPageState.build.closure#7.closure#1",
-                              );
-
-                              _form.currentState!.reset();
-                              _reload();
-                              _error = null;
-                              _status = null;
-                            });
-                          },
+                    key: const ValueKey('cancelMedia'),
+                    onPressed: _saving ? null : _cancel,
                     child: const Text('取消'),
                   ),
                 ],
               ),
+              const SizedBox(height: 8),
             ],
           ),
         ),
@@ -811,9 +931,7 @@ class _AlbumTagsPageState extends State<AlbumTagsPage> {
     return PopScope(
       canPop: !_saving,
       child: Scaffold(
-        appBar: widget.embedded
-            ? null
-            : AppTopBar(title: widget.albumTitle),
+        appBar: widget.embedded ? null : AppTopBar(title: widget.albumTitle),
         body: Form(
           key: _form,
           child: Center(

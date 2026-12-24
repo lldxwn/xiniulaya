@@ -52,6 +52,22 @@ class AnchorContentPage<T> {
   final int? reportedTotal;
 }
 
+/// Pages already fetched for a full-list sort. Reused across tab switches and
+/// partial retries so a failed page never forces restarting from page 1.
+class AnchorTrackCache {
+  final Map<int, List<Track>> pages = {};
+  int? total;
+  int? reportedTotal;
+  int generation = 0;
+
+  void clear() {
+    pages.clear();
+    total = null;
+    reportedTotal = null;
+    generation++;
+  }
+}
+
 /// Public reads stay available anonymously; mobile relations use its account.
 class XmlyAnchor {
   XmlyAnchor(this.client) {
@@ -385,10 +401,11 @@ class XmlyAnchor {
     String uid, {
     int page = 1,
     int pageSize = XmlyAnchor.pageSize,
+    bool tolerateInvalid = false,
   }) async {
     AppLog.instance.trace("lib/api/xmly_anchor.dart::XmlyAnchor.tracks");
 
-    if (page < 1 || page > 10000 || pageSize < 1 || pageSize > 100) {
+    if (page < 1 || page > 10000 || pageSize < 1 || pageSize > 500) {
       throw const XmlyException('invalid_page', '无法继续翻页，请刷新后重试');
     }
     final id = xmlyIdentifier(uid);
@@ -416,8 +433,15 @@ class XmlyAnchor {
     }
     final total = reportedTotal > 5000 ? 5000 : reportedTotal;
     final items = <Track>[];
+    var skipped = 0;
     for (final row in rows) {
-      if (row is! Map<String, dynamic>) throw _invalid;
+      if (row is! Map<String, dynamic>) {
+        if (tolerateInvalid) {
+          skipped++;
+          continue;
+        }
+        throw _invalid;
+      }
       final info = xmlyMap(row['trackInfo']);
       final stats = xmlyMap(row['statCountInfo']);
       final number = xmlyPositive(info['id']);
@@ -428,6 +452,10 @@ class XmlyAnchor {
           createdTime == null ||
           createdTime > 8640000000000000 ||
           _text(info['title']).isEmpty) {
+        if (tolerateInvalid) {
+          skipped++;
+          continue;
+        }
         throw _invalid;
       }
       items.add(
@@ -440,6 +468,14 @@ class XmlyAnchor {
           'date': createdTime,
           'play': _count(stats['playCount']) ?? 0,
         }),
+      );
+    }
+    if (skipped > 0) {
+      AppLog.instance.write(
+        AppLogLevel.warning,
+        'anchor_api',
+        '已跳过不完整的声音条目',
+        data: {'anchorId': id, 'page': page, 'skipped': skipped},
       );
     }
     return AnchorContentPage(
@@ -577,23 +613,131 @@ class XmlyAnchor {
   Future<AnchorContentPage<Track>> allTracks(
     String uid, {
     void Function(int, int?)? onProgress,
-  }) {
+    AnchorTrackCache? cache,
+    bool Function()? isCancelled,
+  }) async {
     AppLog.instance.trace("lib/api/xmly_anchor.dart::XmlyAnchor.allTracks");
 
-    return _all(
-      (page) {
-        AppLog.instance.trace(
-          "lib/api/xmly_anchor.dart::XmlyAnchor.allTracks.closure#1",
-        );
-        return tracks(uid, page: page, pageSize: 100);
-      },
-      (item) {
-        AppLog.instance.trace(
-          "lib/api/xmly_anchor.dart::XmlyAnchor.allTracks.closure#2",
-        );
-        return item.id;
-      },
-      onProgress,
+    final id = xmlyIdentifier(uid);
+    final store = cache ?? AnchorTrackCache();
+    const stride = 500;
+    const concurrency = 4;
+    final run = ++store.generation;
+
+    bool cancelled() =>
+        (isCancelled?.call() ?? false) || store.generation != run;
+
+    Future<AnchorContentPage<Track>> fetchPage(int page) async {
+      var attempt = 0;
+      while (true) {
+        if (cancelled()) {
+          throw const XmlyException('request_cancelled', '已取消加载');
+        }
+        try {
+          return await tracks(
+            id,
+            page: page,
+            pageSize: stride,
+            tolerateInvalid: true,
+          );
+        } catch (error, stack) {
+          attempt++;
+          if (attempt >= 3 || cancelled()) {
+            if (cancelled()) rethrow;
+            AppLog.instance.write(
+              AppLogLevel.warning,
+              'anchor_api',
+              '声音分页多次加载失败',
+              data: {'anchorId': id, 'page': page, 'attempt': attempt},
+              error: error,
+              stackTrace: stack,
+            );
+            throw const XmlyException('partial_tracks', '部分声音加载失败，请检查网络后重试');
+          }
+          AppLog.instance.write(
+            AppLogLevel.warning,
+            'anchor_api',
+            '声音分页加载失败，正在重试该页',
+            data: {'anchorId': id, 'page': page, 'attempt': attempt},
+            error: error,
+            stackTrace: stack,
+          );
+          await Future<void>.delayed(Duration(milliseconds: 250 * attempt));
+        }
+      }
+    }
+
+    if (store.total == null || !store.pages.containsKey(1)) {
+      final first = await fetchPage(1);
+      store.total = first.total ?? first.items.length;
+      store.reportedTotal = first.reportedTotal ?? store.total;
+      store.pages[1] = first.items;
+    }
+    final total = store.total!;
+    final reportedTotal = store.reportedTotal ?? total;
+    final pageCount = total <= 0 ? 1 : (total + stride - 1) ~/ stride;
+    var loaded = 0;
+    for (var page = 1; page <= pageCount; page++) {
+      loaded += store.pages[page]?.length ?? 0;
+    }
+    onProgress?.call(loaded, total);
+
+    var nextPage = 2;
+    var failed = false;
+    Future<void> worker() async {
+      while (!failed) {
+        if (cancelled()) {
+          throw const XmlyException('request_cancelled', '已取消加载');
+        }
+        final page = nextPage;
+        if (page > pageCount) return;
+        nextPage++;
+        if (store.pages.containsKey(page)) continue;
+        try {
+          final result = await fetchPage(page);
+          if ((result.total ?? 0) != total ||
+              (result.reportedTotal ?? result.total) != reportedTotal) {
+            store.clear();
+            throw const XmlyException('catalogue_changed', '列表已更新，请重新排序');
+          }
+          store.pages[page] = result.items;
+          loaded += result.items.length;
+          onProgress?.call(loaded, total);
+        } catch (error) {
+          failed = true;
+          rethrow;
+        }
+      }
+    }
+
+    if (pageCount > 1) {
+      await Future.wait<void>([
+        for (var i = 0; i < concurrency; i++) worker(),
+      ], eagerError: false);
+    }
+    final items = <Track>[];
+    final seen = <String>{};
+    for (var page = 1; page <= pageCount; page++) {
+      for (final item in store.pages[page] ?? const <Track>[]) {
+        if (seen.add(item.id)) {
+          items.add(item);
+        } else {
+          AppLog.instance.write(
+            AppLogLevel.warning,
+            'anchor_api',
+            '已跳过重复的声音条目',
+            data: {'anchorId': id, 'page': page, 'trackId': item.id},
+          );
+        }
+      }
+    }
+    return AnchorContentPage(
+      items: items,
+      page: 1,
+      pageSize: stride,
+      hasMore: false,
+      total: items.length,
+      reportedTotal: reportedTotal,
     );
   }
 

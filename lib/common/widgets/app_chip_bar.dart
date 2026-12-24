@@ -21,7 +21,9 @@ class AppChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    AppLog.instance.trace("lib/common/widgets/app_chip_bar.dart::AppChip.build");
+    AppLog.instance.trace(
+      "lib/common/widgets/app_chip_bar.dart::AppChip.build",
+    );
 
     final palette = AppPalette.of(context);
     final radius = BorderRadius.circular(AppMetric.radiusChip);

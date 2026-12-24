@@ -21,9 +21,14 @@ import 'auto_download_service.dart';
 import 'usage_ledger.dart';
 import '../models/xmly_models.dart';
 import 'download_service.dart';
+import 'downloaded_file_scanner.dart';
+import 'download_verifier.dart';
+import '../common/widgets/logged_network_image.dart';
+import 'album_title_store.dart';
 import 'media_pipeline.dart';
 import 'player_service.dart';
 import 'system_media_service.dart';
+import 'android_platform.dart';
 import 'app_log.dart';
 import 'file_paths.dart';
 
@@ -35,6 +40,9 @@ class AppRuntime extends ChangeNotifier {
       urlCacheDirectory: p.join(storage.directory, 'audio-url-cache'),
     );
     albumCache = AlbumCache(p.join(storage.directory, 'album-cache'));
+    LoggedNetworkImage.configureDiskCache(
+      p.join(storage.directory, 'image-cache'),
+    );
     accounts = AccountService(
       storage: storage,
       secrets: secrets,
@@ -66,6 +74,7 @@ class AppRuntime extends ChangeNotifier {
       anonymous: anonymous,
       beforeAdmission: _claimForDownload,
     );
+    downloadVerifier = DownloadVerifier(downloads);
     autoDownloads = AutoDownloadService(
       storage: storage,
       checkAccount: _checkAutomaticAccount,
@@ -196,6 +205,7 @@ class AppRuntime extends ChangeNotifier {
   late final UsageLedger ledger;
   late final MediaPipeline pipeline;
   late final DownloadService downloads;
+  late final DownloadVerifier downloadVerifier;
   late final AutoDownloadService autoDownloads;
   late final PlayerService player;
   late final ConfigArchive backupArchive = ConfigArchive(
@@ -217,6 +227,7 @@ class AppRuntime extends ChangeNotifier {
   Future<void>? _restoreWork;
   final _downloadFileActions = Lock();
   bool _restoreNeedsReload = false;
+  final Lock _rootMigration = Lock();
   bool get restoreNeedsReload {
     AppLog.instance.trace(
       "lib/services/app_runtime.dart::AppRuntime.restoreNeedsReload.get",
@@ -313,9 +324,17 @@ class AppRuntime extends ChangeNotifier {
     await accounts.load();
     await ledger.load();
     await albumCache.load();
+    await AlbumTitleStore.instance.load(
+      p.join(storage.directory, 'album-titles.json'),
+    );
     albumCache.addListener(_albumCacheChanged);
     await downloads.load();
     if (Platform.isAndroid) {
+      try {
+        await downloadRoot(requestAccess: false);
+      } catch (_) {
+        // Storage access is requested on the first user-initiated download.
+      }
       _androidBackground = await AndroidBackgroundService.start(downloads);
     }
     for (final task in downloads.tasks) {
@@ -403,6 +422,9 @@ class AppRuntime extends ChangeNotifier {
         if (_automaticChanges != null) cleanup(_automaticChanges!.cancel),
         cleanup(autoDownloads.close),
         cleanup(downloads.close),
+        cleanup(() async {
+          downloadVerifier.dispose();
+        }),
         cleanup(() {
           AppLog.instance.trace(
             "lib/services/app_runtime.dart::AppRuntime._abortStartup.closure#2",
@@ -519,15 +541,205 @@ class AppRuntime extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<String> downloadRoot() async {
+  static const _storagePermissionMessage =
+      '需要开启“所有文件访问权限”才能将音频保存到系统下载目录，请重试并允许授权';
+
+  Future<String?> _legacyAndroidDownloadRoot() async {
+    try {
+      final parent = await getExternalStorageDirectory();
+      if (parent == null) return null;
+      return absoluteFilePath(p.join(parent.path, 'XMPlus'));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _moveDownloadEntity(
+    FileSystemEntity entity,
+    String targetPath,
+  ) async {
+    final type = await FileSystemEntity.type(targetPath, followLinks: false);
+    if (type != FileSystemEntityType.notFound) {
+      throw FileSystemException('目标位置已存在同名文件', targetPath);
+    }
+    try {
+      await entity.rename(targetPath);
+    } on FileSystemException {
+      if (entity is File) {
+        await entity.copy(targetPath);
+        await entity.delete();
+      } else if (entity is Directory) {
+        await Directory(targetPath).create(recursive: true);
+        await for (final child in entity.list(followLinks: false)) {
+          await _moveDownloadEntity(
+            child,
+            p.join(targetPath, p.basename(child.path)),
+          );
+        }
+        await entity.delete();
+      } else {
+        rethrow;
+      }
+    }
+  }
+
+  Future<void> _migrateAndroidDownloadRoot(String legacy, String target) {
+    AppLog.instance.trace(
+      "lib/services/app_runtime.dart::AppRuntime._migrateAndroidDownloadRoot",
+    );
+    return _rootMigration.synchronized(() async {
+      final source = Directory(legacy);
+      if (!await source.exists()) return;
+      final destination = Directory(target);
+      try {
+        if (!await destination.exists() || await destination.list().isEmpty) {
+          await source.rename(target);
+          await downloads.relocateRoot(legacy, target);
+          return;
+        }
+      } catch (error, stack) {
+        AppLog.instance.write(
+          AppLogLevel.warning,
+          'download',
+          'Renaming legacy download root failed; moving entries individually',
+          error: error,
+          stackTrace: stack,
+        );
+      }
+      await destination.create(recursive: true);
+      final moved = <String>[];
+      final failed = <String>[];
+      await for (final entity in source.list(followLinks: false)) {
+        final name = p.basename(entity.path);
+        try {
+          await _moveDownloadEntity(entity, p.join(target, name));
+          moved.add(name);
+        } catch (error, stack) {
+          failed.add(name);
+          AppLog.instance.write(
+            AppLogLevel.warning,
+            'download',
+            'Moving legacy download entry failed',
+            data: {'entry': name},
+            error: error,
+            stackTrace: stack,
+          );
+        }
+      }
+      if (failed.isEmpty) {
+        try {
+          await source.delete(recursive: true);
+        } catch (_) {}
+        await downloads.relocateRoot(legacy, target);
+        return;
+      }
+      // Keep the legacy tree usable for old tasks when any entry could not
+      // be moved; new downloads still use the public directory.
+      for (final name in moved.reversed) {
+        try {
+          final movedPath = p.join(target, name);
+          final type = await FileSystemEntity.type(
+            movedPath,
+            followLinks: false,
+          );
+          if (type == FileSystemEntityType.notFound) continue;
+          await _moveDownloadEntity(
+            type == FileSystemEntityType.directory
+                ? Directory(movedPath)
+                : File(movedPath),
+            p.join(legacy, name),
+          );
+        } catch (_) {}
+      }
+    });
+  }
+
+  Future<String> downloadRoot({bool requestAccess = true}) async {
     AppLog.instance.trace(
       "lib/services/app_runtime.dart::AppRuntime.downloadRoot",
     );
 
     final settings = storage.state['settings'] as Map;
-    final configured = (settings['download'] as Map?)?['rootDirectory'];
-    if (configured is String && configured.isNotEmpty)
-      return absoluteFilePath(configured);
+    final rawRoot = (settings['download'] as Map?)?['rootDirectory'];
+    final configured = rawRoot is String && rawRoot.isNotEmpty
+        ? absoluteFilePath(rawRoot)
+        : null;
+    if (Platform.isAndroid) {
+      final legacy = await _legacyAndroidDownloadRoot();
+      String? publicRoot;
+      try {
+        publicRoot = await AndroidPlatform.publicDownloadRoot();
+      } catch (error, stack) {
+        AppLog.instance.write(
+          AppLogLevel.warning,
+          'download',
+          'Resolving public download directory failed',
+          error: error,
+          stackTrace: stack,
+        );
+      }
+      final isLegacyDefault =
+          configured == null ||
+          (legacy != null && p.equals(configured, legacy));
+      if (publicRoot != null && isLegacyDefault) {
+        var access = await AndroidPlatform.hasStorageAccess();
+        if (!access && requestAccess) {
+          access = await AndroidPlatform.requestStorageAccess();
+        }
+        if (!access) {
+          if (!requestAccess) throw const DownloadStopped();
+          throw const XmlyException(
+            'storage_permission',
+            _storagePermissionMessage,
+          );
+        }
+        final target = absoluteFilePath(publicRoot);
+        try {
+          await Directory(target).create(recursive: true);
+        } on FileSystemException catch (error, stack) {
+          AppLog.instance.write(
+            AppLogLevel.error,
+            'download',
+            'Creating public download directory failed',
+            error: error,
+            stackTrace: stack,
+          );
+          throw const XmlyException(
+            'storage_permission',
+            _storagePermissionMessage,
+          );
+        }
+        if (legacy != null && !p.equals(legacy, target)) {
+          try {
+            await _migrateAndroidDownloadRoot(legacy, target);
+          } catch (error, stack) {
+            AppLog.instance.write(
+              AppLogLevel.warning,
+              'download',
+              'Migrating legacy download directory failed',
+              error: error,
+              stackTrace: stack,
+            );
+          }
+        }
+        if (configured == null || !p.equals(configured, target)) {
+          await storage.transaction((state) {
+            final settings = state['settings'] as Map;
+            final download = settings.putIfAbsent('download', () {
+              AppLog.instance.trace(
+                "lib/services/app_runtime.dart::AppRuntime.downloadRoot.closure#1",
+              );
+              return <String, dynamic>{};
+            }) as Map;
+            download['rootDirectory'] = target;
+          });
+        }
+        return target;
+      }
+      if (configured != null) return configured;
+    } else if (configured != null) {
+      return configured;
+    }
     final parent = Platform.isAndroid
         ? await getExternalStorageDirectory() ??
               await getApplicationSupportDirectory()
@@ -565,7 +777,7 @@ class AppRuntime extends ChangeNotifier {
       "lib/services/app_runtime.dart::AppRuntime.prepareDownloads",
     );
 
-    final root = await downloadRoot();
+    final root = await downloadRoot(requestAccess: !automatic);
     final settings = storage.state['settings'] as Map;
     final identity =
         accountIdentity ?? accounts.primaryAccountId ?? 'anonymous';
@@ -573,7 +785,7 @@ class AppRuntime extends ChangeNotifier {
     final pages = <String, Map<int, AlbumPage>>{};
     final pattern =
         (settings['download'] as Map?)?['filenamePattern'] as String? ??
-        '{index} - {title} [{trackId}]';
+        '{index} - {title}';
     for (final track in tracks) {
       if (pattern.contains('{index}') &&
           track.orderNo == null &&
@@ -626,8 +838,39 @@ class AppRuntime extends ChangeNotifier {
         selected.add(track);
       }
     }
+    final remaining = <Track>[];
+    final diskCache = <String, Set<String>>{};
+    final scannerSettings = Map<String, dynamic>.from(settings);
+    for (final track in selected) {
+      if (track.albumId.isEmpty) {
+        remaining.add(track);
+        continue;
+      }
+      final titles = DownloadedFileScanner.albumTitles(
+        albumId: track.albumId,
+        albumTitle: track.album,
+      );
+      final names = diskCache[track.albumId] ??=
+          await DownloadedFileScanner.albumFileNames(
+            root: root,
+            albumId: track.albumId,
+            titles: titles,
+            settings: scannerSettings,
+          );
+      final rawTotal = track.raw['totalCount'] ?? track.raw['total'];
+      final totalTracks = rawTotal is int && rawTotal > 0 ? rawTotal : null;
+      final exists = DownloadedFileScanner.matches(
+        track,
+        names,
+        root: root,
+        titles: titles,
+        settings: scannerSettings,
+        totalTracks: totalTracks,
+      );
+      if (!exists) remaining.add(track);
+    }
     return downloads.prepare(
-      selected,
+      remaining,
       accountIdentity: identity,
       rootDirectory: root,
       previewBilling: previewBilling,

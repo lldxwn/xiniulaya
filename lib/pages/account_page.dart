@@ -7,7 +7,9 @@ import 'package:flutter/services.dart';
 import '../api/xmly_client.dart';
 import '../api/xmly_profile.dart';
 import '../api/xmly_login.dart';
-import '../common/widgets/adaptive_text.dart';
+import '../common/theme.dart';
+import '../common/widgets/app_controls.dart';
+import '../common/widgets/app_empty_state.dart';
 import '../common/widgets/confirmation_dialog.dart';
 import '../common/widgets/logged_network_image.dart';
 import '../api/xmly_rewards.dart';
@@ -137,6 +139,7 @@ class AccountPage extends StatefulWidget {
     this.onChanged,
     this.updates,
     this.queryQuota,
+    this.embedded = false,
     super.key,
   });
 
@@ -145,6 +148,10 @@ class AccountPage extends StatefulWidget {
   final VoidCallback? onChanged;
   final Listenable? updates;
   final Future<Quota> Function(String identity)? queryQuota;
+
+  /// 宽屏（设置页右侧分栏）外层没有导航栏，需要页内标题；
+  /// 窄屏是一个带 AppTopBar 的路由，再画一遍标题就重复了。
+  final bool embedded;
 
   @override
   State<AccountPage> createState() {
@@ -618,6 +625,17 @@ class _AccountPageState extends State<AccountPage> {
     });
   }
 
+  Future<void> _copyDeviceId(String deviceId) async {
+    AppLog.instance.trace(
+      "lib/pages/account_page.dart::_AccountPageState._copyDeviceId",
+    );
+    await Clipboard.setData(ClipboardData(text: deviceId));
+    if (!mounted) return;
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+      const SnackBar(content: Text('已复制设备号'), duration: Duration(seconds: 2)),
+    );
+  }
+
   Widget _account(String identity, Map record) {
     AppLog.instance.trace(
       "lib/pages/account_page.dart::_AccountPageState._account",
@@ -657,66 +675,170 @@ class _AccountPageState extends State<AccountPage> {
     }
     final remaining = verified?.remainingSeconds;
     final checked = verified?.checkedAt.toLocal();
-    final avatar = _profiles[identity]?.avatarUrl;
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
+    final profile = _profiles[identity];
+    final avatar = profile?.avatarUrl;
+    final nickname = profile?.nickname?.replaceAll(RegExp(r'\s+'), ' ').trim();
+    final displayName = nickname == null || nickname.isEmpty
+        ? '账号 $uid'
+        : nickname;
+    final fullDevice = widget.accounts.deviceIdFor(identity);
+    final palette = AppPalette.of(context);
+    Widget tag(String label) {
+      AppLog.instance.trace(
+        "lib/pages/account_page.dart::_AccountPageState._account.tag",
+      );
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+        decoration: BoxDecoration(
+          color: palette.accentSoft,
+          borderRadius: BorderRadius.circular(4),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 8.5,
+            height: 1.2,
+            fontWeight: FontWeight.w600,
+            color: palette.accent,
+          ),
+        ),
+      );
+    }
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: AppGroup(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 14, 14, 13),
+            child: Row(
               children: [
-                Padding(
-                  padding: const EdgeInsets.only(right: 12),
-                  child: ClipOval(
-                    child: SizedBox.square(
-                      dimension: 40,
-                      child: avatar == null
-                          ? const Icon(Icons.account_circle_outlined, size: 40)
-                          : Image(
-                              image: LoggedNetworkImage(avatar.toString()),
-                              fit: BoxFit.cover,
-                              errorBuilder: (context, error, stack) {
-                                AppLog.instance.trace(
-                                  'lib/pages/account_page.dart::_AccountPageState._account.closure#1',
-                                );
-                                return const Icon(
-                                  Icons.account_circle_outlined,
-                                  size: 40,
-                                );
-                              },
-                            ),
-                    ),
+                ClipOval(
+                  child: SizedBox.square(
+                    dimension: 42,
+                    child: avatar == null
+                        ? Icon(
+                            Icons.account_circle_outlined,
+                            size: 42,
+                            color: palette.textFaint,
+                          )
+                        : Image(
+                            image: LoggedNetworkImage(avatar.toString()),
+                            fit: BoxFit.cover,
+                            errorBuilder: (context, error, stack) {
+                              AppLog.instance.trace(
+                                "lib/pages/account_page.dart::_AccountPageState._account.closure#1",
+                              );
+                              return Icon(
+                                Icons.account_circle_outlined,
+                                size: 40,
+                                color: palette.textFaint,
+                              );
+                            },
+                          ),
                   ),
                 ),
+                const SizedBox(width: 12),
                 Expanded(
-                  child: AdaptiveText(
-                    '账号 $uid',
-                    style: Theme.of(context).textTheme.titleMedium,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Flexible(
+                            child: Text(
+                              displayName,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 13,
+                                height: 1.3,
+                                fontWeight: FontWeight.w600,
+                                color: palette.textPrimary,
+                              ),
+                            ),
+                          ),
+                          if (primary) ...[
+                            const SizedBox(width: 6),
+                            tag('主账号'),
+                          ],
+                          if (active && !primary) ...[
+                            const SizedBox(width: 6),
+                            tag('当前使用'),
+                          ],
+                        ],
+                      ),
+                      const SizedBox(height: 4),
+                      if (fullDevice == null)
+                        Text(
+                          '设备 $hint',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            height: 1.3,
+                            color: palette.textFaint,
+                          ),
+                        )
+                      else
+                        Tooltip(
+                          message: '点击复制设备号',
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(4),
+                            onTap: () {
+                              AppLog.instance.trace(
+                                "lib/pages/account_page.dart::_AccountPageState._account.copyDevice",
+                              );
+                              _copyDeviceId(fullDevice);
+                            },
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    '设备 $fullDevice',
+                                    style: TextStyle(
+                                      fontSize: 11.5,
+                                      height: 1.4,
+                                      color: palette.textFaint,
+                                    ),
+                                  ),
+                                ),
+                                Padding(
+                                  padding: const EdgeInsets.only(left: 4),
+                                  child: Icon(
+                                    Icons.copy_rounded,
+                                    size: 12,
+                                    color: palette.textFaint,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                    ],
                   ),
                 ),
-                if (primary)
-                  const Padding(
-                    padding: EdgeInsets.only(left: 8),
-                    child: Chip(label: Text('主账号')),
-                  ),
-                if (active && !primary)
-                  const Padding(
-                    padding: EdgeInsets.only(left: 8),
-                    child: Chip(label: Text('当前使用')),
-                  ),
               ],
             ),
-            AdaptiveText('设备 $hint'),
-            const SizedBox(height: 8),
-            if (missing) ...[
-              const Text('安全凭据缺失，可重新导入原账号或移除登录记录。已有资料、下载和扣时记录均已保留。'),
-              const SizedBox(height: 8),
-              Wrap(
+          ),
+          if (missing) ...[
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 13, 14, 12),
+              child: Text(
+                '安全凭据缺失，可重新导入原账号或移除登录记录。已有资料、下载和扣时记录均已保留。',
+                style: TextStyle(
+                  fontSize: 12,
+                  height: 1.6,
+                  color: palette.textSecondary,
+                ),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
+              child: Wrap(
                 spacing: 8,
                 runSpacing: 8,
                 children: [
-                  OutlinedButton.icon(
+                  FilledButton.tonalIcon(
                     onPressed: _busy
                         ? null
                         : () {
@@ -725,10 +847,10 @@ class _AccountPageState extends State<AccountPage> {
                             );
                             _openImport(recoveryIdentity: identity);
                           },
-                    icon: const Icon(Icons.key),
+                    icon: const Icon(Icons.key, size: 18),
                     label: const Text('恢复此账号登录'),
                   ),
-                  TextButton(
+                  OutlinedButton(
                     onPressed: _busy
                         ? null
                         : () {
@@ -741,28 +863,80 @@ class _AccountPageState extends State<AccountPage> {
                   ),
                 ],
               ),
-            ] else ...[
-              Text(
-                remaining == null
-                    ? '可用听时：未核验'
-                    : '可用听时：${remaining ~/ 3600} 小时 ${(remaining % 3600) ~/ 60} 分 ${remaining % 60} 秒',
+            ),
+          ] else ...[
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 13, 14, 0),
+              child: Row(
+                children: [
+                  Flexible(
+                    child: Text(
+                      remaining == null
+                          ? '可用听时：未核验'
+                          : '可用听时：${remaining ~/ 3600} 小时 ${(remaining % 3600) ~/ 60} 分 ${remaining % 60} 秒',
+                      style: TextStyle(
+                        fontSize: 13,
+                        height: 1.35,
+                        fontWeight: FontWeight.w600,
+                        color: palette.textPrimary,
+                      ),
+                    ),
+                  ),
+                  if (remaining != null) ...[
+                    const SizedBox(width: 8),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: palette.sunken,
+                        borderRadius: BorderRadius.circular(5),
+                      ),
+                      child: Text(
+                        '已核对',
+                        style: TextStyle(
+                          fontSize: 9.5,
+                          height: 1.2,
+                          color: palette.textSecondary,
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
               ),
-              if (checked != null)
-                AdaptiveText(
+            ),
+            if (checked != null)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(14, 4, 14, 0),
+                child: Text(
                   '核验于 ${checked.toString().split('.').first}',
-                  style: Theme.of(context).textTheme.bodySmall,
+                  style: TextStyle(
+                    fontSize: 11,
+                    height: 1.3,
+                    color: palette.textFaint,
+                  ),
                 ),
-              if (paused)
-                const Padding(
-                  padding: EdgeInsets.only(top: 8),
-                  child: Text('领取已暂停，请先在官方 App 核对上一次结果。'),
+              ),
+            if (paused)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(14, 8, 14, 0),
+                child: Text(
+                  '领取已暂停，请先在官方 App 核对上一次结果。',
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    height: 1.5,
+                    color: palette.accent,
+                  ),
                 ),
-              const SizedBox(height: 8),
-              Wrap(
+              ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
+              child: Wrap(
                 spacing: 8,
                 runSpacing: 8,
                 children: [
-                  OutlinedButton.icon(
+                  FilledButton.tonalIcon(
                     onPressed: _busy
                         ? null
                         : () {
@@ -771,7 +945,7 @@ class _AccountPageState extends State<AccountPage> {
                             );
                             _openImport(recoveryIdentity: identity);
                           },
-                    icon: const Icon(Icons.key),
+                    icon: const Icon(Icons.key, size: 18),
                     label: const Text('更新登录'),
                   ),
                   if (!primary || !active)
@@ -802,7 +976,7 @@ class _AccountPageState extends State<AccountPage> {
                           },
                     child: const Text('查询听时'),
                   ),
-                  OutlinedButton(
+                  FilledButton(
                     onPressed: _busy || paused
                         ? null
                         : () {
@@ -838,9 +1012,9 @@ class _AccountPageState extends State<AccountPage> {
                   ),
                 ],
               ),
-            ],
+            ),
           ],
-        ),
+        ],
       ),
     );
   }
@@ -857,6 +1031,7 @@ class _AccountPageState extends State<AccountPage> {
       ...widget.accounts.accountIds,
       ...widget.accounts.missingCredentialAccountIds,
     ];
+    final palette = AppPalette.of(context);
     return PopScope(
       canPop: !_busy,
       child: Center(
@@ -867,63 +1042,114 @@ class _AccountPageState extends State<AccountPage> {
               MediaQuery.sizeOf(context).width < 320 ? 8 : 16,
             ),
             children: [
-              AdaptiveText(
-                '账号',
-                style: Theme.of(context).textTheme.headlineSmall,
-              ),
-              const SizedBox(height: 20),
-              Wrap(
-                spacing: 12,
-                runSpacing: 12,
-                children: [
-                  FilledButton.icon(
-                    onPressed: _busy ? null : _openImport,
-                    icon: const Icon(Icons.key),
-                    label: const Text('Cookie 登录'),
+              if (!widget.embedded)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(2, 6, 2, 4),
+                  child: Text(
+                    '账号与听时',
+                    style: TextStyle(
+                      fontSize: 17,
+                      height: 1.28,
+                      fontWeight: FontWeight.w600,
+                      letterSpacing: -.2,
+                      color: palette.textPrimary,
+                    ),
                   ),
-                  OutlinedButton.icon(
-                    onPressed: _busy ? null : _openSms,
-                    icon: const Icon(Icons.sms_outlined),
-                    label: const Text('短信登录'),
+                ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(2, 0, 2, 16),
+                child: Text(
+                  '多账号并存、切换与听时领取',
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    height: 1.4,
+                    color: palette.textFaint,
+                  ),
+                ),
+              ),
+              if (_error != null)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  child: Container(
+                    padding: const EdgeInsets.all(11),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFFDF3F2),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: const Color(0xFFB03A32).withValues(alpha: .14),
+                      ),
+                    ),
+                    child: Text(
+                      _error!,
+                      style: const TextStyle(
+                        fontSize: 12,
+                        height: 1.6,
+                        color: Color(0xFF9E3329),
+                      ),
+                    ),
+                  ),
+                ),
+              if (_busy)
+                const Padding(
+                  padding: EdgeInsets.only(bottom: 12),
+                  child: LinearProgressIndicator(),
+                ),
+              for (final id in ids)
+                if (records[id] is Map) _account(id, records[id] as Map),
+              if (ids.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 24),
+                  child: AppEmptyState(
+                    icon: Icons.person_add_alt_1_outlined,
+                    title: '还没有登录账号',
+                    description: '登录后可使用收藏、订阅与听时领取等完整功能。',
+                    primaryLabel: 'Cookie 登录',
+                    onPrimary: _busy ? null : _openImport,
+                    secondaryLabel: '短信登录',
+                    onSecondary: _busy ? null : _openSms,
+                    scrollable: false,
+                  ),
+                ),
+              AppGroup(
+                title: '登录方式',
+                children: [
+                  AppFieldRow(
+                    title: '短信登录',
+                    caption: '手机号 + 验证码，需先完成安全验证',
+                    onTap: _busy ? null : _openSms,
+                    child: Icon(
+                      Icons.chevron_right,
+                      color: palette.textFaint,
+                      size: 20,
+                    ),
+                  ),
+                  AppFieldRow(
+                    title: 'Cookie 登录',
+                    caption: '粘贴 Cookie 或请求头，自动提取字段',
+                    onTap: _busy ? null : _openImport,
+                    child: Icon(
+                      Icons.chevron_right,
+                      color: palette.textFaint,
+                      size: 20,
+                    ),
                   ),
                 ],
               ),
               const SizedBox(height: 12),
-              const Text('主账号用于默认请求。'),
-              if (_busy)
-                const Padding(
-                  padding: EdgeInsets.symmetric(vertical: 12),
-                  child: LinearProgressIndicator(),
-                ),
-              if (_error != null)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 12),
-                  child: Text(
-                    _error!,
-                    style: TextStyle(
-                      color: Theme.of(context).colorScheme.error,
+              AppGroup(
+                children: [
+                  AppFieldRow(
+                    title: '自动领取听时',
+                    caption: '不足 2 小时补充至 4 小时，对所有账号生效',
+                    child: Switch(
+                      value: _autoClaim,
+                      onChanged: _busy ? null : _toggleAuto,
                     ),
                   ),
-                ),
-              const SizedBox(height: 12),
-              if (ids.isEmpty)
-                const Card(
-                  child: Padding(
-                    padding: EdgeInsets.all(24),
-                    child: Text('还没有登录账号。'),
-                  ),
-                ),
-              for (final id in ids)
-                if (records[id] is Map) _account(id, records[id] as Map),
-              const SizedBox(height: 16),
-              Card(
-                child: SwitchListTile(
-                  title: const Text('自动领取听时'),
-                  subtitle: const Text('不足 2 小时补充至 4 小时，对所有账号生效。'),
-                  value: _autoClaim,
-                  onChanged: _busy ? null : _toggleAuto,
-                ),
+                ],
+                note: '主账号用于默认请求；切换失败时原账号保留',
               ),
+              const SizedBox(height: 8),
             ],
           ),
         ),
@@ -1367,134 +1593,405 @@ class _SmsLoginDialogState extends State<_SmsLoginDialog> {
     AppLog.instance.trace(
       "lib/pages/account_page.dart::_SmsLoginDialogState.build",
     );
+    final palette = AppPalette.of(context);
+    final scheme = Theme.of(context).colorScheme;
+    final screenHeight = MediaQuery.sizeOf(context).height;
+
+    Widget fieldLabel(String text) => Padding(
+      padding: const EdgeInsets.only(left: 2, bottom: 7),
+      child: Text(
+        text,
+        style: TextStyle(
+          fontSize: 12,
+          height: 1.2,
+          fontWeight: FontWeight.w500,
+          color: palette.textSecondary,
+        ),
+      ),
+    );
+
+    final cooldown = _cooldown;
+    final canRequest = !_busy && cooldown <= 0 && _candidate == null;
+    final codeEnabled = !_busy && _challenge != null;
+
     return PopScope(
       canPop: !_committing,
       onPopInvokedWithResult: (didPop, _) {
         AppLog.instance.trace(
           "lib/pages/account_page.dart::_SmsLoginDialogState.build.closure#1",
         );
-
         if (didPop) _invalidate();
       },
-      child: AlertDialog(
-        title: const Text('短信登录', maxLines: 1, overflow: TextOverflow.ellipsis),
-        content: SizedBox(
-          width: 440,
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text('先完成安全验证，再由你确认发送短信。登录后仍需核验极速版可用听时；失败不替换原账号。'),
-                const SizedBox(height: 16),
-                if (_candidate != null)
-                  const Text('短信验证已完成，可直接重试登录，无需重新发送短信。')
-                else ...[
-                  TextField(
-                    controller: _phone,
-                    enabled: !_busy && _challenge == null,
-                    onChanged: (_) {
-                      AppLog.instance.trace(
-                        "lib/pages/account_page.dart::_SmsLoginDialogState.build.closure#2",
-                      );
-                      setState(() {
-                        AppLog.instance.trace(
-                          "lib/pages/account_page.dart::_SmsLoginDialogState.build.closure#2.closure#1",
-                        );
-                      });
-                    },
-                    autocorrect: false,
-                    enableSuggestions: false,
-                    enableIMEPersonalizedLearning: false,
-                    keyboardType: TextInputType.phone,
-                    inputFormatters: [LengthLimitingTextInputFormatter(19)],
-                    decoration: const InputDecoration(
-                      labelText: '手机号',
-                      border: OutlineInputBorder(),
+      child: Dialog(
+        insetPadding: const EdgeInsets.fromLTRB(20, 24, 20, 24),
+        backgroundColor: palette.raised,
+        surfaceTintColor: Colors.transparent,
+        elevation: 18,
+        shadowColor: Colors.black.withValues(alpha: .18),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(20),
+          side: BorderSide(color: palette.hairline),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxWidth: 420,
+            maxHeight: screenHeight * 0.82,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 14, 8, 10),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        '短信登录',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 17,
+                          height: 1.2,
+                          fontWeight: FontWeight.w600,
+                          color: palette.textPrimary,
+                        ),
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 12),
-                  OutlinedButton(
-                    onPressed: _busy || _cooldown > 0 ? null : _send,
-                    child: Text(
-                      _cooldown > 0 ? '$_cooldown 秒后可重发' : '安全验证并发送短信',
+                    IconButton(
+                      tooltip: '关闭',
+                      onPressed: _committing
+                          ? null
+                          : () {
+                              _invalidate();
+                              Navigator.pop(context);
+                            },
+                      icon: Icon(
+                        Icons.close_rounded,
+                        size: 20,
+                        color: palette.textFaint,
+                      ),
                     ),
-                  ),
-                ],
-                if (_challenge != null) ...[
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: _code,
-                    enabled: !_busy,
-                    autocorrect: false,
-                    enableSuggestions: false,
-                    enableIMEPersonalizedLearning: false,
-                    keyboardType: TextInputType.number,
-                    inputFormatters: [
-                      FilteringTextInputFormatter.digitsOnly,
-                      LengthLimitingTextInputFormatter(8),
-                    ],
-                    decoration: const InputDecoration(
-                      labelText: '短信验证码',
-                      border: OutlineInputBorder(),
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  const Text('验证码 10 分钟内有效，最多尝试 5 次。'),
-                ],
-                CheckboxListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('设为主账号'),
-                  value: _primary,
-                  onChanged: _busy
-                      ? null
-                      : (value) {
-                          AppLog.instance.trace(
-                            "lib/pages/account_page.dart::_SmsLoginDialogState.build.closure#3",
-                          );
-                          setState(() {
-                            AppLog.instance.trace(
-                              "lib/pages/account_page.dart::_SmsLoginDialogState.build.closure#3.closure#1",
-                            );
-                            _primary = value!;
-                          });
-                        },
+                  ],
                 ),
-                if (_error != null)
-                  Text(
-                    _error!,
-                    style: TextStyle(
-                      color: Theme.of(context).colorScheme.error,
-                    ),
+              ),
+              Divider(height: 1, thickness: 1, color: palette.hairline),
+              Flexible(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(20, 14, 20, 6),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '先完成安全验证，再由你确认发送短信。登录后仍需核验极速版可用听时；失败不替换原账号。',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          height: 1.6,
+                          color: palette.textFaint,
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+                      if (_candidate != null)
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: palette.accentSoft,
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Text(
+                            '短信验证已完成，可直接重试登录，无需重新发送短信。',
+                            style: TextStyle(
+                              fontSize: 12,
+                              height: 1.5,
+                              color: palette.textSecondary,
+                            ),
+                          ),
+                        )
+                      else ...[
+                        fieldLabel('手机号'),
+                        Container(
+                          height: 48,
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                          decoration: BoxDecoration(
+                            color: palette.sunken,
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: TextField(
+                            controller: _phone,
+                            enabled: !_busy && _challenge == null,
+                            onChanged: (_) {
+                              AppLog.instance.trace(
+                                "lib/pages/account_page.dart::_SmsLoginDialogState.build.closure#2",
+                              );
+                              setState(() {});
+                            },
+                            cursorColor: palette.accent,
+                            textAlignVertical: TextAlignVertical.center,
+                            autocorrect: false,
+                            enableSuggestions: false,
+                            enableIMEPersonalizedLearning: false,
+                            keyboardType: TextInputType.phone,
+                            inputFormatters: [
+                              LengthLimitingTextInputFormatter(19),
+                            ],
+                            style: TextStyle(
+                              fontSize: 14,
+                              height: 1.2,
+                              color: !_busy && _challenge == null
+                                  ? palette.textPrimary
+                                  : palette.textFaint,
+                              fontFeatures: const [
+                                FontFeature.tabularFigures(),
+                              ],
+                            ),
+                            decoration: InputDecoration(
+                              isDense: true,
+                              hintText: '请输入手机号',
+                              hintStyle: TextStyle(
+                                fontSize: 14,
+                                height: 1.2,
+                                color: palette.textFaint,
+                              ),
+                              border: InputBorder.none,
+                              enabledBorder: InputBorder.none,
+                              focusedBorder: InputBorder.none,
+                              disabledBorder: InputBorder.none,
+                              contentPadding: const EdgeInsets.symmetric(
+                                vertical: 15,
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 14),
+                        fieldLabel('短信验证码'),
+                        Container(
+                          height: 48,
+                          padding: const EdgeInsets.only(left: 12, right: 4),
+                          decoration: BoxDecoration(
+                            color: palette.sunken,
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: TextField(
+                                  controller: _code,
+                                  enabled: codeEnabled,
+                                  cursorColor: palette.accent,
+                                  textAlignVertical: TextAlignVertical.center,
+                                  autocorrect: false,
+                                  enableSuggestions: false,
+                                  enableIMEPersonalizedLearning: false,
+                                  keyboardType: TextInputType.number,
+                                  inputFormatters: [
+                                    FilteringTextInputFormatter.digitsOnly,
+                                    LengthLimitingTextInputFormatter(8),
+                                  ],
+                                  style: TextStyle(
+                                    fontSize: 14,
+                                    height: 1.2,
+                                    color: codeEnabled
+                                        ? palette.textPrimary
+                                        : palette.textFaint,
+                                    fontFeatures: const [
+                                      FontFeature.tabularFigures(),
+                                    ],
+                                  ),
+                                  decoration: InputDecoration(
+                                    isDense: true,
+                                    hintText: _challenge == null
+                                        ? '先获取验证码'
+                                        : '输入验证码',
+                                    hintStyle: TextStyle(
+                                      fontSize: 14,
+                                      height: 1.2,
+                                      color: palette.textFaint,
+                                    ),
+                                    border: InputBorder.none,
+                                    enabledBorder: InputBorder.none,
+                                    focusedBorder: InputBorder.none,
+                                    disabledBorder: InputBorder.none,
+                                    contentPadding: const EdgeInsets.symmetric(
+                                      vertical: 15,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 4),
+                              SizedBox(
+                                height: 32,
+                                child: TextButton(
+                                  onPressed: canRequest ? _send : null,
+                                  style: TextButton.styleFrom(
+                                    minimumSize: const Size(0, 32),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 8,
+                                    ),
+                                    tapTargetSize:
+                                        MaterialTapTargetSize.shrinkWrap,
+                                    foregroundColor: palette.accent,
+                                    disabledForegroundColor: palette.textFaint,
+                                    textStyle: const TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                  child: Text(
+                                    cooldown > 0
+                                        ? '$cooldown 秒后重发'
+                                        : _challenge == null
+                                        ? '获取验证码'
+                                        : '重新获取',
+                                    maxLines: 1,
+                                    style: const TextStyle(
+                                      fontFeatures: [
+                                        FontFeature.tabularFigures(),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        Text(
+                          '验证码 10 分钟内有效，最多尝试 5 次。',
+                          style: TextStyle(
+                            fontSize: 10.5,
+                            height: 1.4,
+                            color: palette.textFaint,
+                          ),
+                        ),
+                      ],
+                      const SizedBox(height: 4),
+                      CheckboxListTile(
+                        contentPadding: EdgeInsets.zero,
+                        dense: true,
+                        controlAffinity: ListTileControlAffinity.leading,
+                        title: const Text(
+                          '设为主账号',
+                          style: TextStyle(fontSize: 12.5),
+                        ),
+                        value: _primary,
+                        onChanged: _busy
+                            ? null
+                            : (value) {
+                                AppLog.instance.trace(
+                                  "lib/pages/account_page.dart::_SmsLoginDialogState.build.closure#3",
+                                );
+                                setState(() {
+                                  _primary = value!;
+                                });
+                              },
+                      ),
+                      if (_error != null)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 2, bottom: 4),
+                          child: Text(
+                            _error!,
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              height: 1.5,
+                              color: scheme.error,
+                            ),
+                          ),
+                        ),
+                      if (_switchBlocked)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 4),
+                          child: Text(
+                            '仅添加新账号时，可取消勾选“设为主账号”后重试，无需重新发送短信。',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              height: 1.5,
+                              color: palette.textFaint,
+                            ),
+                          ),
+                        ),
+                      if (_busy)
+                        Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 6),
+                          child: LinearProgressIndicator(
+                            minHeight: 2,
+                            color: palette.accent,
+                            backgroundColor: palette.sunken,
+                          ),
+                        ),
+                    ],
                   ),
-                if (_switchBlocked)
-                  const Text('仅添加新账号时，可取消勾选“设为主账号”后重试，无需重新发送短信。'),
-                if (_busy) const LinearProgressIndicator(),
-              ],
-            ),
+                ),
+              ),
+              Divider(height: 1, thickness: 1, color: palette.hairline),
+              SafeArea(
+                top: false,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: SizedBox(
+                          height: 44,
+                          child: OutlinedButton(
+                            onPressed: _committing
+                                ? null
+                                : () {
+                                    AppLog.instance.trace(
+                                      "lib/pages/account_page.dart::_SmsLoginDialogState.build.closure#4",
+                                    );
+                                    _invalidate();
+                                    Navigator.pop(context);
+                                  },
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: palette.textSecondary,
+                              side: BorderSide(color: palette.hairlineStrong),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                              textStyle: const TextStyle(
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            child: const Text('取消'),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        flex: 2,
+                        child: SizedBox(
+                          height: 44,
+                          child: FilledButton(
+                            onPressed:
+                                _busy ||
+                                    (_challenge == null && _candidate == null)
+                                ? null
+                                : _verify,
+                            style: FilledButton.styleFrom(
+                              backgroundColor: palette.accent,
+                              foregroundColor: palette.onAccent,
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                              textStyle: const TextStyle(
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            child: const Text('验证并登录'),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
           ),
         ),
-        actions: [
-          TextButton(
-            onPressed: _committing
-                ? null
-                : () {
-                    AppLog.instance.trace(
-                      "lib/pages/account_page.dart::_SmsLoginDialogState.build.closure#4",
-                    );
-
-                    _invalidate();
-                    Navigator.pop(context);
-                  },
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: _busy || (_challenge == null && _candidate == null)
-                ? null
-                : _verify,
-            child: const Text('验证并登录'),
-          ),
-        ],
       ),
     );
   }

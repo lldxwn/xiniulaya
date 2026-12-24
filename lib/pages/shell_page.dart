@@ -207,7 +207,6 @@ class _ShellPageState extends State<ShellPage> {
       selected: Icons.library_music,
     ),
     (label: '下载', icon: Icons.download_outlined, selected: Icons.download),
-    (label: '设置', icon: Icons.settings_outlined, selected: Icons.settings),
   ];
   final _playerReturnTarget = GlobalKey(debugLabel: 'shellPlayerReturnTarget');
 
@@ -253,18 +252,79 @@ class _ShellPageState extends State<ShellPage> {
     _select(1);
   }
 
+  bool get _usesRail {
+    final availableWidth =
+        MediaQuery.sizeOf(context).width -
+        MediaQuery.paddingOf(context).horizontal;
+    return availableWidth >= 840;
+  }
+
   void _openDownloadsTab() {
     AppLog.instance.trace(
       "lib/pages/shell_page.dart::_ShellPageState._openDownloadsTab",
     );
-    _select(2);
+    if (_usesRail) {
+      _select(2);
+      return;
+    }
+    unawaited(_pushDownloads(context));
   }
 
-  void _openSettingsTab() {
+  Future<void> _pushDownloads(BuildContext from) async {
+    AppLog.instance.trace(
+      "lib/pages/shell_page.dart::_ShellPageState._pushDownloads",
+    );
+    if (ModalRoute.of(from)?.isCurrent != true) return;
+    await Navigator.of(from).push(
+      MaterialPageRoute<void>(
+        settings: const RouteSettings(name: '/downloads'),
+        builder: (pageContext) => ScaffoldMessenger(
+          child: Scaffold(
+            appBar: AppTopBar(
+              title: '下载',
+              actions: [
+                IconButton(
+                  tooltip: '设置',
+                  onPressed: () {
+                    unawaited(_pushSettings(pageContext));
+                  },
+                  icon: const Icon(Icons.settings_outlined, size: 20),
+                ),
+              ],
+            ),
+            body: SafeArea(child: DownloadPage(runtime: widget.runtime)),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openSettingsTab() {
     AppLog.instance.trace(
       "lib/pages/shell_page.dart::_ShellPageState._openSettingsTab",
     );
-    _select(3);
+    return _pushSettings(context);
+  }
+
+  Future<void> _pushSettings(BuildContext from) async {
+    if (ModalRoute.of(from)?.isCurrent != true) return;
+    await Navigator.of(from).push(
+      MaterialPageRoute<void>(
+        settings: const RouteSettings(name: '/settings'),
+        builder: (_) => ScaffoldMessenger(
+          child: Scaffold(
+            appBar: const AppTopBar(title: '设置'),
+            body: SafeArea(
+              child: SettingsPage(
+                appearance: widget.appearance,
+                runtime: widget.runtime,
+                updates: _updates,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   @override
@@ -280,7 +340,7 @@ class _ShellPageState extends State<ShellPage> {
         final availableWidth =
             constraints.maxWidth - MediaQuery.paddingOf(context).horizontal;
         final isAndroid = Theme.of(context).platform == TargetPlatform.android;
-        final useRail = availableWidth >= 840;
+        final useRail = _usesRail;
         final expandedRail = availableWidth >= 1440;
         final compact = availableWidth < (usesWindowHeader ? 600 : 320);
         final showPageHeader =
@@ -304,12 +364,13 @@ class _ShellPageState extends State<ShellPage> {
                         onPressed: _openDownloadsTab,
                         icon: const Icon(Icons.download_outlined, size: 20),
                       ),
-                    if (!useRail && _selectedIndex != 3)
-                      IconButton(
-                        tooltip: '设置',
-                        onPressed: _openSettingsTab,
-                        icon: const Icon(Icons.settings_outlined, size: 20),
-                      ),
+                    IconButton(
+                      tooltip: '设置',
+                      onPressed: () {
+                        unawaited(_openSettingsTab());
+                      },
+                      icon: const Icon(Icons.settings_outlined, size: 20),
+                    ),
                     if (widget.onMiniPlayer != null)
                       PopupMenuButton<String>(
                         tooltip: '窗口操作',
@@ -452,6 +513,7 @@ class _ShellPageState extends State<ShellPage> {
                                   runtime: widget.runtime,
                                   onDownload: _download,
                                   onPlayAlbum: widget.runtime.player.playAlbum,
+                                  onOpenPlayer: _openPlayer,
                                 ),
                               ),
                               _CompactNavigationPage(
@@ -465,11 +527,6 @@ class _ShellPageState extends State<ShellPage> {
                                 ),
                               ),
                               DownloadPage(runtime: widget.runtime),
-                              SettingsPage(
-                                appearance: widget.appearance,
-                                runtime: widget.runtime,
-                                updates: _updates,
-                              ),
                             ],
                           ),
                         ),
@@ -493,22 +550,20 @@ class _ShellPageState extends State<ShellPage> {
                     return AppGlassDock(
                       leading: AppDockDestination(
                         label: '发现',
-                        icon: Icons.explore_outlined,
-                        selectedIcon: Icons.explore_rounded,
+                        icon: 'i-explore',
                         selected: _dockOrigin == 0,
                         onTap: _openDiscoverTab,
                       ),
                       trailing: AppDockDestination(
                         label: '书架',
-                        icon: Icons.library_music_outlined,
-                        selectedIcon: Icons.library_music_rounded,
+                        icon: 'i-shelf',
                         selected: _dockOrigin == 1,
                         onTap: _openBookshelfTab,
                       ),
                       onPlayer: _openPlayer,
                       playerKey: _playerReturnTarget,
                       trackTitle: player.current?.title,
-                      coverUrl: player.current?.coverUrl?.toString(),
+                      coverUrl: player.current?.displayCoverUrl?.toString(),
                       playing: player.playing,
                       progress: duration > 0
                           ? (player.position / duration).clamp(0.0, 1.0)
@@ -539,12 +594,28 @@ class _CompactNavigationPage extends StatelessWidget {
     return MediaQuery.removePadding(
       context: context,
       removeTop: compact,
-      child: compact
-          ? Padding(
-              padding: EdgeInsets.only(top: MediaQuery.paddingOf(context).top),
-              child: child,
-            )
-          : child,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final content = compact
+              ? Padding(
+                  padding: EdgeInsets.only(
+                    top: MediaQuery.paddingOf(context).top,
+                  ),
+                  child: child,
+                )
+              : child;
+          // 平板、折叠屏展开等大屏上限制内容宽度并居中，避免列表和卡片
+          // 被横向拉得过宽；手机宽度下保持原来的全宽布局。
+          if (constraints.maxWidth <= 1080) return content;
+          return Center(
+            child: SizedBox(
+              width: 1080,
+              height: constraints.maxHeight,
+              child: content,
+            ),
+          );
+        },
+      ),
     );
   }
 }
@@ -683,7 +754,11 @@ class _ShellPageStackState extends State<_ShellPageStack> {
                         child: RepaintBoundary(
                           // Keep portal children under the same visibility and
                           // semantics gates as their page while it fades out.
-                          child: Overlay.wrap(child: widget.children[index]),
+                          // 每个壳页面使用自己的滚动控制器，不共享路由级
+                          // PrimaryScrollController，避免多个列表互相干扰。
+                          child: PrimaryScrollController.none(
+                            child: Overlay.wrap(child: widget.children[index]),
+                          ),
                         ),
                       ),
                     ),

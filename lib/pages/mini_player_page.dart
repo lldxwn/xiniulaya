@@ -55,7 +55,7 @@ class MiniPlayerPage extends StatelessWidget {
           ],
         ),
         body: CoverPlaybackBackdrop(
-          coverUrl: runtime.player.current?.coverUrl?.toString(),
+          coverUrl: runtime.player.current?.displayCoverUrl?.toString(),
           child: SingleChildScrollView(
             child: PlayerPanel(
               runtime: runtime,

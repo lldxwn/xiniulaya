@@ -2,9 +2,11 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/physics.dart';
 
 import '../../services/app_log.dart';
 import '../theme.dart';
+import 'app_icon.dart';
 import 'logged_network_image.dart';
 
 /// One of the two side entries in the floating dock.
@@ -12,30 +14,29 @@ class AppDockDestination {
   const AppDockDestination({
     required this.label,
     required this.icon,
-    required this.selectedIcon,
     required this.selected,
     required this.onTap,
   });
 
   final String label;
-  final IconData icon;
-  final IconData selectedIcon;
+
+  /// 设计稿 symbol id，如 `i-explore`。
+  final String icon;
   final bool selected;
   final VoidCallback onTap;
 }
 
-/// The single floating glass layer of the app.
+const double _dockSidePadding = 14;
+const double _dockCenterWidth = 64;
+const double _dockMaxWidth = 292;
+
+/// The single floating liquid-glass dock of the app.
 ///
-/// Five stacked layers, in paint order:
-/// 1. backdrop blur (σ22) + saturation 1.32;
-/// 2. vertical white gradient 62 % → 40 % (72 % → 48 % while scrolling);
-/// 3. 4 % page tint so the glass always has a colour to refract;
-/// 4. 1px top-lit gradient stroke;
-/// 5. floating shadow + a 62 × 52 capsule behind the selected icon *and* label.
-///
-/// The centre is a 52dp vinyl disc inside a 58dp progress ring. Tapping opens
-/// the player; it never toggles playback, and long-press does nothing.
-class AppGlassDock extends StatelessWidget {
+/// 液态玻璃材质由「轻透亮面 + 极轻背景折射 + 顶部镜面高光 + 底部折射亮边 +
+/// 双层高光描边」构成；选中指示器是一枚会跟随手指位移、拉伸并在松手后
+/// 弹性回弹的液态胶囊。左右按住横向拖动可切换「发现 / 书架」，
+/// 中间播放碟仍只负责打开播放器。
+class AppGlassDock extends StatefulWidget {
   const AppGlassDock({
     required this.leading,
     required this.trailing,
@@ -62,154 +63,359 @@ class AppGlassDock extends StatelessWidget {
   final Color? tint;
 
   @override
+  State<AppGlassDock> createState() {
+    AppLog.instance.trace(
+      "lib/common/widgets/app_glass_dock.dart::AppGlassDock.createState",
+    );
+    return _AppGlassDockState();
+  }
+}
+
+class _AppGlassDockState extends State<AppGlassDock>
+    with TickerProviderStateMixin {
+  /// 0 = 发现, 1 = 书架。拖动时直接修改 value，松手后弹簧吸附。
+  late final AnimationController _position = AnimationController(
+    vsync: this,
+    value: widget.trailing.selected ? 1 : 0,
+    duration: const Duration(milliseconds: 420),
+  );
+
+  /// 液态拉伸量（0 ~ .3），拖动时随速度被拉长，松手回弹。
+  late final AnimationController _stretch = AnimationController(
+    vsync: this,
+    value: 0,
+    duration: const Duration(milliseconds: 320),
+  );
+
+  late double _target = widget.trailing.selected ? 1 : 0;
+  bool _dragging = false;
+  double _dragStart = 0;
+  double _dragDx = 0;
+  double _travel = 200;
+  bool _reduceMotion = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _reduceMotion = MediaQuery.disableAnimationsOf(context);
+  }
+
+  @override
+  void didUpdateWidget(covariant AppGlassDock oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final next = widget.trailing.selected ? 1.0 : 0.0;
+    if (next != _target) {
+      _target = next;
+      if (!_dragging) _settleTo(next, 0);
+    }
+  }
+
+  @override
+  void dispose() {
+    _position.dispose();
+    _stretch.dispose();
+    super.dispose();
+  }
+
+  void _settleTo(double target, double velocity) {
+    if (_reduceMotion) {
+      _position.value = target;
+      return;
+    }
+    final clampedVelocity = velocity.clamp(-6.0, 6.0).toDouble();
+    _position.animateWith(
+      SpringSimulation(
+        SpringDescription.withDampingRatio(
+          mass: 1,
+          stiffness: 420,
+          ratio: 0.74,
+        ),
+        _position.value,
+        target,
+        clampedVelocity,
+      ),
+    );
+  }
+
+  void _releaseStretch() {
+    if (_reduceMotion) {
+      _stretch.value = 0;
+      return;
+    }
+    _stretch.animateTo(
+      0,
+      duration: const Duration(milliseconds: 340),
+      curve: Curves.easeOutCubic,
+    );
+  }
+
+  void _pulse() {
+    if (_reduceMotion) return;
+    _stretch.value = 0.13;
+    _stretch.animateTo(
+      0,
+      duration: const Duration(milliseconds: 420),
+      curve: Curves.easeOutCubic,
+    );
+  }
+
+  void _onDragStart(DragStartDetails details) {
+    _position.stop();
+    _stretch.stop();
+    _dragStart = _position.value;
+    _dragDx = 0;
+    setState(() => _dragging = true);
+  }
+
+  void _onDragUpdate(DragUpdateDetails details) {
+    if (!_dragging) return;
+    _dragDx += details.delta.dx;
+    final fraction = (_dragStart + _dragDx / _travel).clamp(0.0, 1.0);
+    _position.value = fraction;
+    // 跟随手指速度把液滴横向拉长，停住时自然回缩。
+    final pulse = (details.delta.dx.abs() * 0.055).clamp(0.0, 0.3);
+    _stretch.value = (_stretch.value * 0.76 + pulse * 0.24).clamp(0.0, 0.3);
+  }
+
+  void _onDragEnd(DragEndDetails details) {
+    if (!_dragging) return;
+    final fraction = _position.value;
+    final velocity = ((details.primaryVelocity ?? 0) / _travel)
+        .clamp(-6.0, 6.0)
+        .toDouble();
+    final double target;
+    if (velocity > 1.8) {
+      target = 1;
+    } else if (velocity < -1.8) {
+      target = 0;
+    } else {
+      target = fraction >= 0.5 ? 1 : 0;
+    }
+    setState(() => _dragging = false);
+    _releaseStretch();
+    _target = target;
+    _settleTo(target, velocity);
+    final current = widget.trailing.selected ? 1.0 : 0.0;
+    if (target != current) {
+      if (target >= 0.5) {
+        widget.trailing.onTap();
+      } else {
+        widget.leading.onTap();
+      }
+    }
+  }
+
+  void _onDragCancel() {
+    if (!_dragging) return;
+    setState(() => _dragging = false);
+    _releaseStretch();
+    _settleTo(_target, 0);
+  }
+
+  static ColorFilter _saturation(double amount) {
+    final r = 0.2126, g = 0.7152, b = 0.0722;
+    final inv = 1 - amount;
+    return ColorFilter.matrix(<double>[
+      inv * r + amount,
+      inv * g,
+      inv * b,
+      0,
+      0,
+      inv * r,
+      inv * g + amount,
+      inv * b,
+      0,
+      0,
+      inv * r,
+      inv * g,
+      inv * b + amount,
+      0,
+      0,
+      0,
+      0,
+      0,
+      1,
+      0,
+    ]);
+  }
+
+  @override
   Widget build(BuildContext context) {
     AppLog.instance.trace(
       "lib/common/widgets/app_glass_dock.dart::AppGlassDock.build",
     );
 
     final palette = AppPalette.of(context);
+    final dark = Theme.of(context).brightness == Brightness.dark;
     final reduceEffects =
-        MediaQuery.disableAnimationsOf(context) ||
-        MediaQuery.sizeOf(context).width < 360;
-    final tintColor = (tint ?? palette.accent).withValues(alpha: .04);
-    final top = scrolling
-        ? Color.alphaBlend(const Color(0x1AFFFFFF), palette.glassTop)
-        : palette.glassTop;
-    final bottom = scrolling
-        ? Color.alphaBlend(const Color(0x14FFFFFF), palette.glassBottom)
-        : palette.glassBottom;
+        _reduceMotion || MediaQuery.sizeOf(context).width < 360;
+    // 高透光水滴玻璃：几乎不上色，让下方内容直接透射进来。
+    final top = Colors.white.withValues(
+      alpha: (dark ? .06 : .10) + (widget.scrolling ? .04 : 0),
+    );
+    final bottom = Colors.white.withValues(
+      alpha: (dark ? .02 : .04) + (widget.scrolling ? .02 : 0),
+    );
+    const radius = AppMetric.dockHeight / 2;
 
-    final glass = DecoratedBox(
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(AppMetric.radiusDock),
-      ),
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          // Degraded mode is a flat 92 % surface — no gradient, no blur.
-          if (!reduceEffects) ...[
-            DecoratedBox(
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(AppMetric.radiusDock),
-                gradient: LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  colors: [top, bottom],
-                ),
+    final glassContent = Stack(
+      fit: StackFit.expand,
+      children: [
+        // 1. 通透渐变底层；减少动效时退化为接近纯色的玻璃。
+        if (!reduceEffects)
+          DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [
+                  top,
+                  Colors.white.withValues(alpha: dark ? .01 : .02),
+                  bottom,
+                ],
+                stops: const [0, .55, 1],
               ),
-            ),
-            DecoratedBox(
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(AppMetric.radiusDock),
-                gradient: LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  colors: [tintColor, tintColor.withValues(alpha: 0)],
-                ),
-              ),
-            ),
-          ],
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 8),
-            child: Row(
-              children: [
-                Expanded(child: _DockItem(destination: leading)),
-                _DockCenter(
-                  onPlayer: onPlayer,
-                  playerKey: playerKey,
-                  trackTitle: trackTitle,
-                  coverUrl: coverUrl,
-                  playing: playing,
-                  progress: progress,
-                ),
-                Expanded(child: _DockItem(destination: trailing)),
-              ],
             ),
           ),
-        ],
-      ),
-    );
-
-    // A 112dp wash above the dock gives the glass something to refract even
-    // when the list ends right above it. It is painted over the content, so it
-    // must never take hits.
-    final fade = IgnorePointer(
-      child: Container(
-        // Short landscape windows keep the dock, but not a 112dp wash.
-        height: MediaQuery.sizeOf(context).height < 480 ? 40 : 112,
-        decoration: BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topCenter,
-            end: Alignment.bottomCenter,
-            colors: [
-              tintColor.withValues(alpha: 0),
-              tintColor.withValues(alpha: .10),
+        // 2. 镜面高光、底部折射亮边与双层描边。
+        if (!reduceEffects)
+          CustomPaint(
+            painter: _LiquidGlassPainter(
+              edge: palette.glassEdge,
+              dark: dark,
+              radius: radius,
+            ),
+          ),
+        // 3. 跟随手指移动、可拉伸的液态选中指示器。
+        if (!reduceEffects)
+          AnimatedBuilder(
+            animation: Listenable.merge([_position, _stretch]),
+            builder: (context, _) {
+              return CustomPaint(
+                painter: _DockLensPainter(
+                  fraction: _position.value,
+                  stretch: _stretch.value.clamp(0.0, 0.3),
+                  height: AppMetric.dockHeight,
+                  accent: palette.accent,
+                  dark: dark,
+                  dragging: _dragging,
+                ),
+              );
+            },
+          ),
+        // 4. 图标与中心播放碟。
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: _dockSidePadding),
+          child: Row(
+            children: [
+              Expanded(
+                child: AnimatedBuilder(
+                  animation: _position,
+                  builder: (context, _) => _DockItem(
+                    destination: widget.leading,
+                    highlight: (1 - _position.value).clamp(0.0, 1.0),
+                    onTap: () {
+                      _pulse();
+                      widget.leading.onTap();
+                    },
+                  ),
+                ),
+              ),
+              _DockCenter(
+                onPlayer: widget.onPlayer,
+                playerKey: widget.playerKey,
+                trackTitle: widget.trackTitle,
+                coverUrl: widget.coverUrl,
+                playing: widget.playing,
+                progress: widget.progress,
+              ),
+              Expanded(
+                child: AnimatedBuilder(
+                  animation: _position,
+                  builder: (context, _) => _DockItem(
+                    destination: widget.trailing,
+                    highlight: _position.value.clamp(0.0, 1.0),
+                    onTap: () {
+                      _pulse();
+                      widget.trailing.onTap();
+                    },
+                  ),
+                ),
+              ),
             ],
           ),
         ),
-      ),
+      ],
     );
 
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        fade,
         SafeArea(
           top: false,
           minimum: const EdgeInsets.only(bottom: 22),
           child: Padding(
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
             child: Center(
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(
-                  maxWidth: AppMetric.dockMaxWidth,
-                  minWidth: 288,
+              child: SizedBox(
+                width: math.min(
+                  _dockMaxWidth,
+                  MediaQuery.sizeOf(context).width - 32,
                 ),
-                child: SizedBox(
-                  height: AppMetric.dockHeight,
-                  child: CustomPaint(
-                    painter: _GlassEdgePainter(
-                      edge: palette.glassEdge,
-                      radius: AppMetric.radiusDock,
-                    ),
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(
-                          AppMetric.radiusDock,
+                height: AppMetric.dockHeight,
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    final width = constraints.maxWidth;
+                    final slotWidth = math.max(
+                      0.0,
+                      (width - _dockSidePadding * 2 - _dockCenterWidth) / 2,
+                    );
+                    _travel = math.max(
+                      1,
+                      width - _dockSidePadding * 2 - slotWidth,
+                    );
+
+                    return GestureDetector(
+                      behavior: HitTestBehavior.translucent,
+                      onHorizontalDragStart: _onDragStart,
+                      onHorizontalDragUpdate: _onDragUpdate,
+                      onHorizontalDragEnd: _onDragEnd,
+                      onHorizontalDragCancel: _onDragCancel,
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(radius),
+                          boxShadow: [
+                            BoxShadow(
+                              color: Colors.black.withValues(
+                                alpha: dark ? .50 : .16,
+                              ),
+                              blurRadius: 26,
+                              offset: const Offset(0, 12),
+                            ),
+                          ],
                         ),
-                        color: reduceEffects
-                            ? palette.raised.withValues(alpha: .92)
-                            : null,
-                        boxShadow: [
-                          BoxShadow(
-                            color: Colors.black.withValues(
-                              alpha:
-                                  Theme.of(context).brightness ==
-                                      Brightness.dark
-                                  ? .60
-                                  : .20,
-                            ),
-                            blurRadius: 30,
-                            offset: const Offset(0, 12),
-                          ),
-                        ],
-                      ),
-                      child: reduceEffects
-                          ? glass
-                          : ClipRRect(
-                              borderRadius: BorderRadius.circular(
-                                AppMetric.radiusDock,
-                              ),
-                              child: BackdropFilter(
-                                filter: ui.ImageFilter.blur(
-                                  sigmaX: 22,
-                                  sigmaY: 22,
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(radius),
+                          child: reduceEffects
+                              ? ColoredBox(
+                                  color: palette.raised.withValues(alpha: .92),
+                                  child: glassContent,
+                                )
+                              : BackdropFilter(
+                                  // 只保留极轻的折光感，背景内容清晰透出。
+                                  filter: ui.ImageFilter.compose(
+                                    outer: ui.ImageFilter.blur(
+                                      sigmaX: 1.6,
+                                      sigmaY: 1.6,
+                                    ),
+                                    inner: _saturation(1.1),
+                                  ),
+                                  child: glassContent,
                                 ),
-                                child: glass,
-                              ),
-                            ),
-                    ),
-                  ),
+                        ),
+                      ),
+                    );
+                  },
                 ),
               ),
             ),
@@ -221,9 +427,17 @@ class AppGlassDock extends StatelessWidget {
 }
 
 class _DockItem extends StatelessWidget {
-  const _DockItem({required this.destination});
+  const _DockItem({
+    required this.destination,
+    required this.highlight,
+    required this.onTap,
+  });
 
   final AppDockDestination destination;
+
+  /// 0 = 未选中，1 = 完全选中；拖动时会连续变化。
+  final double highlight;
+  final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
@@ -233,50 +447,29 @@ class _DockItem extends StatelessWidget {
 
     final palette = AppPalette.of(context);
     final selected = destination.selected;
-    final duration = MediaQuery.disableAnimationsOf(context)
-        ? Duration.zero
-        : const Duration(milliseconds: 180);
+    final t = highlight.clamp(0.0, 1.0);
+    final color =
+        Color.lerp(palette.textSecondary, palette.accent, t) ??
+        palette.textSecondary;
     return Semantics(
       button: true,
       selected: selected,
       label: destination.label,
       child: InkWell(
-        borderRadius: BorderRadius.circular(AppMetric.radiusDockPill),
-        onTap: destination.onTap,
+        borderRadius: BorderRadius.circular(AppMetric.dockPillHeight / 2),
+        onTap: onTap,
         child: Center(
           child: SizedBox(
             width: AppMetric.dockPillWidth,
             height: AppMetric.dockPillHeight,
-            child: Stack(
-              alignment: Alignment.center,
-              children: [
-                AnimatedOpacity(
-                  opacity: selected ? 1 : 0,
-                  duration: duration,
-                  curve: Curves.easeOutCubic,
-                  child: AnimatedScale(
-                    scale: selected ? 1 : .94,
-                    duration: duration,
-                    curve: Curves.easeOutCubic,
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        color: palette.accentSoft,
-                        borderRadius: BorderRadius.circular(
-                          AppMetric.radiusDockPill,
-                        ),
-                      ),
-                      child: const SizedBox.expand(),
-                    ),
-                  ),
-                ),
-                Column(
+            child: Transform.translate(
+              offset: Offset(0, -1.2 * t),
+              child: Transform.scale(
+                scale: 1 + .05 * t,
+                child: Column(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
-                    Icon(
-                      selected ? destination.selectedIcon : destination.icon,
-                      size: 20,
-                      color: selected ? palette.accent : palette.textFaint,
-                    ),
+                    AppIcon(destination.icon, size: 20, color: color),
                     const SizedBox(height: 3),
                     Text(
                       destination.label,
@@ -286,15 +479,13 @@ class _DockItem extends StatelessWidget {
                         fontSize: 10.5,
                         height: 1,
                         letterSpacing: .01,
-                        fontWeight: selected
-                            ? FontWeight.w600
-                            : FontWeight.w500,
-                        color: selected ? palette.accent : palette.textFaint,
+                        fontWeight: t > .5 ? FontWeight.w600 : FontWeight.w500,
+                        color: color,
                       ),
                     ),
                   ],
                 ),
-              ],
+              ),
             ),
           ),
         ),
@@ -468,7 +659,7 @@ class _DockCenterState extends State<_DockCenter>
                       width: 18,
                       height: 18,
                       decoration: BoxDecoration(
-                        color: palette.accent,
+                        color: palette.textPrimary,
                         shape: BoxShape.circle,
                         border: Border.all(color: palette.bg, width: 2),
                       ),
@@ -559,38 +750,275 @@ class _DockRingPainter extends CustomPainter {
   }
 }
 
-/// 1px gradient stroke: bright at the top, almost gone at the bottom.
-class _GlassEdgePainter extends CustomPainter {
-  const _GlassEdgePainter({required this.edge, required this.radius});
+/// 水滴玻璃表面：几乎不上色，以细亮折射描边、顶部镜面高光与底部折射亮边
+/// 勾勒轮廓，让下方内容清晰透射。
+class _LiquidGlassPainter extends CustomPainter {
+  const _LiquidGlassPainter({
+    required this.edge,
+    required this.dark,
+    required this.radius,
+  });
 
   final Color edge;
+  final bool dark;
   final double radius;
 
   @override
   void paint(Canvas canvas, Size size) {
     AppLog.instance.trace(
-      "lib/common/widgets/app_glass_dock.dart::_GlassEdgePainter.paint",
+      "lib/common/widgets/app_glass_dock.dart::_LiquidGlassPainter.paint",
     );
     final rect = Offset.zero & size;
-    final paint = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1
-      ..shader = LinearGradient(
-        begin: Alignment.topCenter,
-        end: Alignment.bottomCenter,
-        colors: [edge, edge.withValues(alpha: .06)],
-      ).createShader(rect);
+    final rrect = RRect.fromRectAndRadius(rect, Radius.circular(radius));
+    canvas.save();
+    canvas.clipRRect(rrect);
+
+    final white = Colors.white;
+
+    // 顶部极细的镜面高光，只压在上沿，不把整块玻璃洗白。
+    final topSpec = Rect.fromLTWH(0, 0, size.width, size.height * .30);
+    canvas.drawRect(
+      topSpec,
+      Paint()
+        ..shader = LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [
+            white.withValues(alpha: dark ? .18 : .34),
+            white.withValues(alpha: 0),
+          ],
+        ).createShader(topSpec),
+    );
+
+    // 左上角一小团水光。
+    canvas.drawRect(
+      rect,
+      Paint()
+        ..shader = RadialGradient(
+          center: const Alignment(-.78, -1.1),
+          radius: .95,
+          colors: [
+            white.withValues(alpha: dark ? .12 : .22),
+            white.withValues(alpha: 0),
+          ],
+          stops: const [0, 1],
+        ).createShader(rect),
+    );
+
+    // 斜向流动反光带，拖动时提供液态流动感。
+    canvas.save();
+    canvas.translate(size.width * .52, size.height / 2);
+    canvas.rotate(-.42);
+    canvas.translate(-size.width / 2, -size.height * 1.3);
+    final band = Rect.fromLTWH(0, 0, size.width * .26, size.height * 2.8);
+    canvas.drawRect(
+      band,
+      Paint()
+        ..shader = LinearGradient(
+          colors: [
+            white.withValues(alpha: 0),
+            white.withValues(alpha: dark ? .06 : .14),
+            white.withValues(alpha: 0),
+          ],
+          stops: const [0, .5, 1],
+        ).createShader(band),
+    );
+    canvas.restore();
+
+    // 底部折射亮边（背景光从水滴下沿透出）。
+    final bottomEdge = Rect.fromLTWH(
+      0,
+      size.height * .62,
+      size.width,
+      size.height * .38,
+    );
+    canvas.drawRect(
+      bottomEdge,
+      Paint()
+        ..shader = LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [
+            white.withValues(alpha: 0),
+            white.withValues(alpha: dark ? .10 : .20),
+          ],
+        ).createShader(bottomEdge),
+    );
+
+    // 内圈高光描边，左上一道亮线、右下一道折射亮边。
+    final innerRim = RRect.fromRectAndRadius(
+      rect.deflate(1.2),
+      Radius.circular(radius - 1.2),
+    );
     canvas.drawRRect(
-      RRect.fromRectAndRadius(rect.deflate(.5), Radius.circular(radius)),
-      paint,
+      innerRim,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.2
+        ..shader = LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [
+            white.withValues(alpha: dark ? .22 : .55),
+            white.withValues(alpha: 0),
+            white.withValues(alpha: dark ? .16 : .38),
+          ],
+          stops: const [0, .5, 1],
+        ).createShader(rect),
+    );
+    canvas.restore();
+
+    // 外沿：一道很细的暗边保证浅色背景上轮廓清晰，再叠亮边形成玻璃厚度。
+    final border = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1;
+    canvas.drawRRect(
+      rrect.deflate(.5),
+      border..color = Colors.black.withValues(alpha: dark ? .28 : .07),
+    );
+    canvas.drawRRect(
+      rrect.deflate(1.1),
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1
+        ..shader = LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [
+            edge.withValues(alpha: dark ? .30 : .72),
+            edge.withValues(alpha: dark ? .06 : .16),
+            white.withValues(alpha: dark ? .16 : .45),
+          ],
+          stops: const [0, .5, 1],
+        ).createShader(rect),
     );
   }
 
   @override
-  bool shouldRepaint(_GlassEdgePainter old) {
+  bool shouldRepaint(_LiquidGlassPainter old) {
     AppLog.instance.trace(
-      "lib/common/widgets/app_glass_dock.dart::_GlassEdgePainter.shouldRepaint",
+      "lib/common/widgets/app_glass_dock.dart::_LiquidGlassPainter.shouldRepaint",
     );
-    return old.edge != edge || old.radius != radius;
+    return old.edge != edge || old.dark != dark || old.radius != radius;
+  }
+}
+
+/// 选中指示器：一滴透明的水珠胶囊，不带主题色光晕；
+/// 拖动时被横向拉长，边缘折射出高光，松手后弹性回弹。
+class _DockLensPainter extends CustomPainter {
+  const _DockLensPainter({
+    required this.fraction,
+    required this.stretch,
+    required this.height,
+    required this.accent,
+    required this.dark,
+    required this.dragging,
+  });
+
+  final double fraction;
+  final double stretch;
+  final double height;
+  final Color accent;
+  final bool dark;
+  final bool dragging;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    AppLog.instance.trace(
+      "lib/common/widgets/app_glass_dock.dart::_DockLensPainter.paint",
+    );
+    final width = size.width;
+    final slotWidth = math.max(
+      0.0,
+      (width - _dockSidePadding * 2 - _dockCenterWidth) / 2,
+    );
+    final leftCenter = _dockSidePadding + slotWidth / 2;
+    final rightCenter = width - _dockSidePadding - slotWidth / 2;
+    final centerX = ui.lerpDouble(
+      leftCenter,
+      rightCenter,
+      fraction.clamp(0.0, 1.0),
+    )!;
+
+    final s = stretch.clamp(0.0, 0.3);
+    final lensWidth = AppMetric.dockPillWidth + 2 + s * 30;
+    final lensHeight = AppMetric.dockPillHeight - 2 - s * 7;
+    final lensRect = Rect.fromCenter(
+      center: Offset(centerX, height / 2),
+      width: lensWidth,
+      height: lensHeight,
+    );
+    final lensRRect = RRect.fromRectAndRadius(
+      lensRect,
+      Radius.circular(lensHeight / 2),
+    );
+
+    // 水滴本体：极淡的白色亮面，只轻微提亮，不遮挡透出的背景。
+    canvas.drawRRect(
+      lensRRect,
+      Paint()
+        ..shader = LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [
+            Colors.white.withValues(alpha: dark ? .14 : .34),
+            Colors.white.withValues(alpha: dark ? .05 : .12),
+          ],
+        ).createShader(lensRect),
+    );
+
+    // 顶部内凹镜面高光，随拉伸一起拉长。
+    final specRect = Rect.fromCenter(
+      center: Offset(centerX, height / 2 - lensHeight * .28),
+      width: lensWidth * (.58 + s * .22),
+      height: lensHeight * .18,
+    );
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(specRect, Radius.circular(specRect.height / 2)),
+      Paint()
+        ..color = Colors.white.withValues(alpha: dark ? .22 : .55)
+        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 2),
+    );
+
+    // 细亮折射描边：左上一道白光，右下带一点主题色折射暗示。
+    canvas.drawRRect(
+      lensRRect.deflate(.8),
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.2
+        ..shader = LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [
+            Colors.white.withValues(alpha: dark ? .35 : .85),
+            accent.withValues(alpha: dark ? .20 : .22),
+            Colors.white.withValues(alpha: dark ? .18 : .55),
+          ],
+          stops: const [0, .55, 1],
+        ).createShader(lensRect),
+    );
+
+    if (dragging) {
+      canvas.drawRRect(
+        lensRRect.inflate(2),
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.2
+          ..color = Colors.white.withValues(alpha: dark ? .18 : .55),
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(_DockLensPainter old) {
+    AppLog.instance.trace(
+      "lib/common/widgets/app_glass_dock.dart::_DockLensPainter.shouldRepaint",
+    );
+    return old.fraction != fraction ||
+        old.stretch != stretch ||
+        old.height != height ||
+        old.accent != accent ||
+        old.dark != dark ||
+        old.dragging != dragging;
   }
 }

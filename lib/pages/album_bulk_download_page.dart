@@ -6,13 +6,16 @@ import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:flutter/material.dart';
 
 import '../api/xmly_client.dart';
+import '../common/theme.dart';
 import '../common/widgets/app_top_bar.dart';
+import '../common/widgets/local_panel.dart';
 import '../common/widgets/app_scrollbar.dart';
 import '../models/xmly_models.dart';
 import '../services/account_service.dart';
 import '../services/app_log.dart';
 import '../services/app_runtime.dart';
 import '../services/download_service.dart';
+import '../services/downloaded_file_scanner.dart';
 import 'download_page.dart'
     show DownloadPage, requestDownloads, requestAlbumDownloads;
 
@@ -54,9 +57,16 @@ class _AlbumBulkDownloadPageState extends State<AlbumBulkDownloadPage> {
   final _selectedGroups = <int>{};
   final _excludedPositions = <int>{};
   Map<String, DownloadTask> _tasks = {};
+  Set<String> _downloaded = {};
+  Set<String> _busy = {};
   Map<String, String> _completedPaths = {};
   Map<String, int> _fileSizes = {};
   int _fileScan = 0;
+  Set<String> _diskNames = {};
+  final Set<String> _diskMatched = {};
+  final Map<String, Track> _diskTracks = {};
+  String? _diskRoot;
+  int _diskScan = 0;
   XmlyClient? _client;
   String _identity = 'anonymous', _clientKey = '';
   int _page = 1, _total = 0, _epoch = 0, _viewRequest = 0;
@@ -67,6 +77,14 @@ class _AlbumBulkDownloadPageState extends State<AlbumBulkDownloadPage> {
   bool _loading = false, _submitting = false, _pickerOpen = false;
   bool _initialPagePending = true;
   String? _error;
+  final ValueNotifier<int> _revision = ValueNotifier<int>(0);
+  bool _wasBlocked = false;
+  bool _disposed = false;
+
+  void _bumpRevision() {
+    if (_disposed || !mounted) return;
+    _revision.value++;
+  }
 
   bool get _blocked {
     AppLog.instance.trace(
@@ -100,6 +118,7 @@ class _AlbumBulkDownloadPageState extends State<AlbumBulkDownloadPage> {
     super.initState();
     widget.runtime.addListener(_runtimeChanged);
     _bind();
+    _wasBlocked = _blocked;
   }
 
   @override
@@ -123,6 +142,9 @@ class _AlbumBulkDownloadPageState extends State<AlbumBulkDownloadPage> {
       "lib/pages/album_bulk_download_page.dart::_AlbumBulkDownloadPageState.dispose",
     );
     widget.runtime.removeListener(_runtimeChanged);
+    widget.runtime.downloadVerifier.unregisterScope(this);
+    _disposed = true;
+    _revision.dispose();
     _epoch++;
     _scroll.dispose();
     super.dispose();
@@ -138,6 +160,11 @@ class _AlbumBulkDownloadPageState extends State<AlbumBulkDownloadPage> {
     _completedPaths = {};
     _fileSizes = {};
     _fileScan++;
+    _diskScan++;
+    _diskNames = {};
+    _diskMatched.clear();
+    _diskTracks.clear();
+    _diskRoot = null;
     _requests.clear();
     _groups.clear();
     _selected.clear();
@@ -162,9 +189,17 @@ class _AlbumBulkDownloadPageState extends State<AlbumBulkDownloadPage> {
       _identity = _client!.identity;
       _clientKey = _client!.cacheIdentity;
       _refreshTasks();
+      unawaited(_scanDisk());
+      unawaited(
+        widget.runtime.downloadVerifier.verifyScope(this, _completedTrackIds()),
+      );
     } catch (error, stack) {
       _client = null;
       _tasks = {};
+      _downloaded = {};
+      _busy = {};
+      _diskMatched.clear();
+      _diskTracks.clear();
       _error = _message(error);
       _record(error, stack);
     }
@@ -174,25 +209,160 @@ class _AlbumBulkDownloadPageState extends State<AlbumBulkDownloadPage> {
     AppLog.instance.trace(
       "lib/pages/album_bulk_download_page.dart::_AlbumBulkDownloadPageState._refreshTasks",
     );
-    _tasks = {
-      for (final task in widget.runtime.downloads.tasks)
-        if (task.accountIdentity == _identity &&
-            task.track.albumId == widget.album.id &&
-            task.state != DownloadState.cancelled)
-          task.track.id: task,
+    final next = <String, DownloadTask>{};
+    for (final task in widget.runtime.downloads.tasks) {
+      if (task.track.albumId != widget.album.id ||
+          task.state == DownloadState.cancelled) {
+        continue;
+      }
+      final existing = next[task.track.id];
+      if (existing == null || _taskRank(task) > _taskRank(existing)) {
+        next[task.track.id] = task;
+      }
+    }
+    _tasks = next;
+    _downloaded = {
+      for (final task in next.values)
+        if (_isCompletedTask(task)) task.track.id,
+      ..._diskMatched,
     };
+    _busy = {
+      for (final task in next.values)
+        if (!_isCompletedTask(task)) task.track.id,
+    };
+    _selected.removeWhere(
+      (id, _) => _downloaded.contains(id) || _busy.contains(id),
+    );
     final paths = {
       for (final task in _tasks.values)
-        if (task.state == DownloadState.completed &&
-            !task.outputMissing &&
-            !task.outputDeleted &&
-            task.finalPath != null)
-          task.track.id: task.finalPath!,
+        if (_isCompletedTask(task)) task.track.id: task.finalPath!,
     };
     if (!mapEquals(paths, _completedPaths)) {
       _completedPaths = paths;
       unawaited(_readFileSizes(paths));
     }
+    widget.runtime.downloadVerifier.registerScope(this, _completedTrackIds());
+  }
+
+  static bool _isCompletedTask(DownloadTask task) {
+    return task.state == DownloadState.completed &&
+        !task.outputMissing &&
+        !task.outputDeleted &&
+        task.finalPath != null;
+  }
+
+  static int _taskRank(DownloadTask task) {
+    if (_isCompletedTask(task)) return 3;
+    if (task.active) return 2;
+    if (task.state == DownloadState.paused) return 1;
+    return 0;
+  }
+
+  bool _isSelectable(Track track) {
+    return !_downloaded.contains(track.id) && !_busy.contains(track.id);
+  }
+
+  Set<String> _completedTrackIds() {
+    return {
+      for (final task in _tasks.values)
+        if (_isCompletedTask(task)) task.track.id,
+    };
+  }
+
+  Set<int> _unavailablePositions(int start) {
+    final end = start + _groupCount(start);
+    return {
+      for (final task in _tasks.values)
+        if (_position(task.track) >= start && _position(task.track) < end)
+          _position(task.track),
+      for (final track in _diskTracks.values)
+        if (_position(track) >= start && _position(track) < end)
+          _position(track),
+    };
+  }
+
+  Future<void> _scanDisk() async {
+    final epoch = _epoch, scan = ++_diskScan;
+    var root = '';
+    var names = <String>{};
+    try {
+      root = await widget.runtime.downloadRoot(requestAccess: false);
+      final rawSettings = widget.runtime.storage.state['settings'];
+      final settings = rawSettings is Map
+          ? Map<String, dynamic>.from(rawSettings)
+          : <String, dynamic>{};
+      names = await DownloadedFileScanner.albumFileNames(
+        root: root,
+        albumId: widget.album.id,
+        titles: DownloadedFileScanner.albumTitles(
+          albumId: widget.album.id,
+          albumTitle: widget.album.title,
+        ),
+        settings: settings,
+      );
+    } catch (_) {
+      names = <String>{};
+      root = '';
+    }
+    if (!mounted || epoch != _epoch || scan != _diskScan) return;
+    if (root.isEmpty) return;
+    _diskRoot = root;
+    _diskNames = names;
+    if (names.isNotEmpty) _applyDiskMatchesToLoaded();
+  }
+
+  void _applyDiskMatchesToLoaded() {
+    final tracks = <String, Track>{};
+    for (final page in _pages.values) {
+      for (final track in page.tracks) tracks[track.id] = track;
+    }
+    for (final group in _groups.values) {
+      for (final track in group) tracks[track.id] = track;
+    }
+    _applyDiskMatches(tracks.values);
+  }
+
+  void _applyDiskMatches(Iterable<Track> tracks) {
+    final root = _diskRoot;
+    if (_diskNames.isEmpty || root == null) return;
+    final rawSettings = widget.runtime.storage.state['settings'];
+    final settings = rawSettings is Map
+        ? Map<String, dynamic>.from(rawSettings)
+        : <String, dynamic>{};
+    final titles = DownloadedFileScanner.albumTitles(
+      albumId: widget.album.id,
+      albumTitle: widget.album.title,
+    );
+    var changed = false;
+    for (final track in tracks) {
+      if (_diskMatched.contains(track.id) || _busy.contains(track.id)) continue;
+      if (DownloadedFileScanner.matches(
+        track,
+        _diskNames,
+        root: root,
+        titles: titles,
+        settings: settings,
+        totalTracks: _total > 0 ? _total : null,
+      )) {
+        _diskMatched.add(track.id);
+        _diskTracks[track.id] = track;
+        _selected.remove(track.id);
+        changed = true;
+      }
+    }
+    if (!changed) return;
+    _downloaded = {..._downloaded, ..._diskMatched};
+    _selected.removeWhere(
+      (id, _) => _downloaded.contains(id) || _busy.contains(id),
+    );
+    _bumpRevision();
+  }
+
+  int _selectableCountInGroup(int start) {
+    final tracks = _groups[start];
+    if (tracks != null) return tracks.where(_isSelectable).length;
+    final unavailable = _unavailablePositions(start);
+    return math.max(0, _groupCount(start) - unavailable.length);
   }
 
   Future<void> _readFileSizes(Map<String, String> paths) async {
@@ -212,12 +382,8 @@ class _AlbumBulkDownloadPageState extends State<AlbumBulkDownloadPage> {
       }
     }
     if (mounted && epoch == _epoch && scan == _fileScan) {
-      setState(() {
-        AppLog.instance.trace(
-          "lib/pages/album_bulk_download_page.dart::_AlbumBulkDownloadPageState._readFileSizes.closure#1",
-        );
-        _fileSizes = sizes;
-      });
+      _fileSizes = sizes;
+      _bumpRevision();
     }
   }
 
@@ -236,7 +402,12 @@ class _AlbumBulkDownloadPageState extends State<AlbumBulkDownloadPage> {
           return _bind(accountChanged: true);
         });
       } else {
-        setState(_refreshTasks);
+        final blocked = _blocked;
+        final blockedChanged = blocked != _wasBlocked;
+        _wasBlocked = blocked;
+        _refreshTasks();
+        _bumpRevision();
+        if (blockedChanged) setState(() {});
       }
     } catch (error, stack) {
       if (_client != null) {
@@ -359,6 +530,8 @@ class _AlbumBulkDownloadPageState extends State<AlbumBulkDownloadPage> {
         for (final track in tracks) {
           if (_selected.containsKey(track.id)) _selected[track.id] = track;
         }
+        _total = result.total;
+        _applyDiskMatches(tracks);
       }
       _total = result.total;
       return result;
@@ -498,6 +671,19 @@ class _AlbumBulkDownloadPageState extends State<AlbumBulkDownloadPage> {
     AppLog.instance.trace(
       "lib/pages/album_bulk_download_page.dart::_AlbumBulkDownloadPageState._catalogueList",
     );
+    final beforeEntries = wide
+        ? const <_BulkEntry>[]
+        : _buildEntries(
+            [for (var page = _firstPage; page < _page; page++) page],
+            wide: false,
+            reverse: true,
+          );
+    final afterEntries = _buildEntries(
+      wide
+          ? [for (var page = 1; (page - 1) * _pageSize < _total; page++) page]
+          : [for (var page = _page; page <= _lastPage; page++) page],
+      wide: wide,
+    );
     return NotificationListener<ScrollNotification>(
       onNotification: wide ? null : _onScroll,
       child: AppScrollbar(
@@ -511,32 +697,307 @@ class _AlbumBulkDownloadPageState extends State<AlbumBulkDownloadPage> {
             if (!wide)
               // Earlier pages grow upwards without shifting the anchor page.
               SliverList.builder(
-                itemCount: _page - _firstPage,
+                itemCount: beforeEntries.length,
                 itemBuilder: (context, index) {
                   AppLog.instance.trace(
                     "lib/pages/album_bulk_download_page.dart::_AlbumBulkDownloadPageState._catalogueList.closure#1",
                   );
-                  return _group((_page - index - 2) * _groupSize + 1);
+                  return _buildEntry(beforeEntries[index]);
                 },
               ),
             SliverList.builder(
               key: wide ? null : _centerKey,
-              itemCount: wide
-                  ? (_total + _groupSize - 1) ~/ _groupSize
-                  : _lastPage - _page + 1,
+              itemCount: afterEntries.length,
               itemBuilder: (context, index) {
                 AppLog.instance.trace(
                   "lib/pages/album_bulk_download_page.dart::_AlbumBulkDownloadPageState._catalogueList.closure#2",
                 );
-                return _group(
-                  (wide ? index : _page + index - 1) * _groupSize + 1,
-                  wide: wide,
-                );
+                return _buildEntry(afterEntries[index]);
               },
             ),
             const SliverToBoxAdapter(child: SizedBox(height: 12)),
           ],
         ),
+      ),
+    );
+  }
+
+  List<_BulkEntry> _buildEntries(
+    List<int> pages, {
+    required bool wide,
+    bool reverse = false,
+  }) {
+    final entries = <_BulkEntry>[];
+    for (final page in pages) {
+      final start = (page - 1) * _groupSize + 1;
+      if (start < 1 || start > _total) continue;
+      entries.addAll(_groupEntries(start, wide: wide));
+    }
+    if (reverse) return entries.reversed.toList(growable: false);
+    return entries;
+  }
+
+  List<_BulkEntry> _groupEntries(int start, {required bool wide}) {
+    if (!_expanded.contains(start)) {
+      return [
+        _BulkEntry(
+          start: start,
+          wide: wide,
+          kind: _BulkEntryKind.header,
+          isLast: true,
+        ),
+      ];
+    }
+    final error = _groupErrors[start];
+    if (error != null) {
+      return [
+        _BulkEntry(start: start, wide: wide, kind: _BulkEntryKind.header),
+        _BulkEntry(
+          start: start,
+          wide: wide,
+          kind: _BulkEntryKind.error,
+          message: error,
+          isLast: true,
+        ),
+      ];
+    }
+    final tracks = _groups[start];
+    if (tracks == null || _loadingGroups.contains(start)) {
+      return [
+        _BulkEntry(start: start, wide: wide, kind: _BulkEntryKind.header),
+        _BulkEntry(
+          start: start,
+          wide: wide,
+          kind: _BulkEntryKind.loading,
+          isLast: true,
+        ),
+      ];
+    }
+    if (tracks.isEmpty) {
+      return [
+        _BulkEntry(
+          start: start,
+          wide: wide,
+          kind: _BulkEntryKind.header,
+          isLast: true,
+        ),
+      ];
+    }
+    return [
+      _BulkEntry(start: start, wide: wide, kind: _BulkEntryKind.header),
+      for (var index = 0; index < tracks.length; index++)
+        _BulkEntry(
+          start: start,
+          wide: wide,
+          kind: _BulkEntryKind.track,
+          track: tracks[index],
+          isLast: index == tracks.length - 1,
+        ),
+    ];
+  }
+
+  Widget _buildEntry(_BulkEntry entry) {
+    switch (entry.kind) {
+      case _BulkEntryKind.header:
+        return _groupHeader(
+          entry.start,
+          wide: entry.wide,
+          isLast: entry.isLast,
+        );
+      case _BulkEntryKind.loading:
+      case _BulkEntryKind.error:
+        return _groupStatus(entry);
+      case _BulkEntryKind.track:
+        return _trackRow(entry.track!, isLast: entry.isLast);
+    }
+  }
+
+  int _groupCached(int start) {
+    final tracks = _groups[start];
+    if (tracks == null) return 0;
+    var total = 0;
+    for (final track in tracks) {
+      total += _cachedBytes(track) ?? 0;
+    }
+    return total;
+  }
+
+  Widget _groupHeader(int start, {required bool wide, required bool isLast}) {
+    final end = math.min(start + _groupSize - 1, _total);
+    final expanded = _expanded.contains(start);
+    final title = '第$start集 – 第$end集';
+    final inlineCache =
+        MediaQuery.sizeOf(context).width >= 400 &&
+        MediaQuery.textScalerOf(context).scale(17) <= 22;
+    final colors = Theme.of(context).colorScheme;
+    final openBelow = expanded && !isLast;
+    return Padding(
+      padding: EdgeInsets.only(bottom: isLast ? 8 : 0),
+      child: Material(
+        color: colors.surfaceContainerLow,
+        borderRadius: BorderRadius.vertical(
+          top: const Radius.circular(16),
+          bottom: Radius.circular(openBelow ? 0 : 16),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            ConstrainedBox(
+              key: _groupHeaders.putIfAbsent((wide, start), GlobalKey.new),
+              constraints: const BoxConstraints(minHeight: 60),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: InkWell(
+                      onTap: _blocked
+                          ? null
+                          : () {
+                              AppLog.instance.trace(
+                                "lib/pages/album_bulk_download_page.dart::_AlbumBulkDownloadPageState._group.closure#2",
+                              );
+                              return _toggleExpanded(start, wide: wide);
+                            },
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 14,
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(
+                              expanded
+                                  ? Icons.expand_more
+                                  : Icons.chevron_right,
+                              size: 22,
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: ListenableBuilder(
+                                listenable: _revision,
+                                builder: (context, _) {
+                                  final cached = _groupCached(start);
+                                  return Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Text(
+                                        title,
+                                        style: const TextStyle(fontSize: 17),
+                                      ),
+                                      if (cached > 0 && !inlineCache) ...[
+                                        const SizedBox(height: 5),
+                                        DefaultTextStyle.merge(
+                                          style: TextStyle(
+                                            color: colors.outline,
+                                          ),
+                                          child: _cacheLabel(cached),
+                                        ),
+                                      ],
+                                    ],
+                                  );
+                                },
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                  if (inlineCache)
+                    ListenableBuilder(
+                      listenable: _revision,
+                      builder: (context, _) {
+                        final cached = _groupCached(start);
+                        if (cached <= 0) return const SizedBox.shrink();
+                        return ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 128),
+                          child: DefaultTextStyle.merge(
+                            style: TextStyle(color: colors.outline),
+                            child: _cacheLabel(cached),
+                          ),
+                        );
+                      },
+                    ),
+                  Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: ListenableBuilder(
+                      listenable: _revision,
+                      builder: (context, _) {
+                        final count = _selectedInGroup(start);
+                        final available = _selectableCountInGroup(start);
+                        final selected = available > 0 && count == available;
+                        return _selection(
+                          label: available == 0
+                              ? '$title 已全部下载'
+                              : '${selected ? '取消选择' : '选择'}$title',
+                          selected: selected,
+                          partial: count > 0 && !selected,
+                          onPressed: _blocked || available == 0
+                              ? null
+                              : () {
+                                  AppLog.instance.trace(
+                                    "lib/pages/album_bulk_download_page.dart::_AlbumBulkDownloadPageState._group.closure#3",
+                                  );
+                                  return _toggleGroup(start);
+                                },
+                        );
+                      },
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            if (openBelow)
+              Divider(
+                height: 1,
+                indent: 46,
+                color: Theme.of(context).dividerColor.withValues(alpha: .12),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _groupStatus(_BulkEntry entry) {
+    final colors = Theme.of(context).colorScheme;
+    return Padding(
+      padding: EdgeInsets.only(bottom: entry.isLast ? 8 : 0),
+      child: Material(
+        color: colors.surfaceContainerLow,
+        borderRadius: BorderRadius.vertical(
+          bottom: Radius.circular(entry.isLast ? 16 : 0),
+        ),
+        clipBehavior: entry.isLast ? Clip.antiAlias : Clip.none,
+        child: entry.kind == _BulkEntryKind.loading
+            ? const Padding(
+                padding: EdgeInsets.all(16),
+                child: Center(child: CircularProgressIndicator()),
+              )
+            : Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 8,
+                ),
+                child: Row(
+                  children: [
+                    Expanded(child: Text(entry.message ?? '')),
+                    TextButton(
+                      onPressed: _blocked
+                          ? null
+                          : () {
+                              AppLog.instance.trace(
+                                "lib/pages/album_bulk_download_page.dart::_AlbumBulkDownloadPageState._group.closure#4",
+                              );
+                              _loadGroup(entry.start);
+                            },
+                      child: const Text('重试'),
+                    ),
+                  ],
+                ),
+              ),
       ),
     );
   }
@@ -560,6 +1021,7 @@ class _AlbumBulkDownloadPageState extends State<AlbumBulkDownloadPage> {
     AppLog.instance.trace(
       "lib/pages/album_bulk_download_page.dart::_AlbumBulkDownloadPageState._isSelected",
     );
+    if (!_isSelectable(track)) return false;
     return _selectedGroups.contains(_groupStart(_position(track)))
         ? !_excludedPositions.contains(_position(track))
         : _selected.containsKey(track.id);
@@ -574,7 +1036,7 @@ class _AlbumBulkDownloadPageState extends State<AlbumBulkDownloadPage> {
         AppLog.instance.trace(
           "lib/pages/album_bulk_download_page.dart::_AlbumBulkDownloadPageState._selectedInGroup.closure#1",
         );
-        return _groupStart(_position(track)) == start;
+        return _groupStart(_position(track)) == start && _isSelectable(track);
       }).length;
     }
     final tracks = _groups[start];
@@ -583,16 +1045,20 @@ class _AlbumBulkDownloadPageState extends State<AlbumBulkDownloadPage> {
         AppLog.instance.trace(
           "lib/pages/album_bulk_download_page.dart::_AlbumBulkDownloadPageState._selectedInGroup.closure#2",
         );
-        return !_excludedPositions.contains(_position(track));
+        return _isSelectable(track) &&
+            !_excludedPositions.contains(_position(track));
       }).length;
     }
-    return _groupCount(start) -
-        _excludedPositions.where((position) {
-          AppLog.instance.trace(
-            "lib/pages/album_bulk_download_page.dart::_AlbumBulkDownloadPageState._selectedInGroup.closure#3",
-          );
-          return position >= start && position < start + _groupCount(start);
-        }).length;
+    final unavailable = _unavailablePositions(start);
+    final excluded = _excludedPositions.where((position) {
+      AppLog.instance.trace(
+        "lib/pages/album_bulk_download_page.dart::_AlbumBulkDownloadPageState._selectedInGroup.closure#3",
+      );
+      return position >= start &&
+          position < start + _groupCount(start) &&
+          !unavailable.contains(position);
+    }).length;
+    return math.max(0, _groupCount(start) - unavailable.length - excluded);
   }
 
   int get _selectedCount {
@@ -617,50 +1083,36 @@ class _AlbumBulkDownloadPageState extends State<AlbumBulkDownloadPage> {
     AppLog.instance.trace(
       "lib/pages/album_bulk_download_page.dart::_AlbumBulkDownloadPageState._toggleTrack",
     );
-    if (_blocked) return;
+    if (_blocked || !_isSelectable(track)) return;
     final position = _position(track);
-    setState(() {
-      AppLog.instance.trace(
-        "lib/pages/album_bulk_download_page.dart::_AlbumBulkDownloadPageState._toggleTrack.closure#1",
-      );
-      if (_selectedGroups.contains(_groupStart(position))) {
-        if (!_excludedPositions.add(position))
-          _excludedPositions.remove(position);
-      } else if (_selected.remove(track.id) == null) {
-        _selected[track.id] = track;
-      }
-    });
+    if (_selectedGroups.contains(_groupStart(position))) {
+      if (!_excludedPositions.add(position))
+        _excludedPositions.remove(position);
+    } else if (_selected.remove(track.id) == null) {
+      _selected[track.id] = track;
+    }
+    _bumpRevision();
   }
 
   void _toggleGroup(int start) {
     AppLog.instance.trace(
       "lib/pages/album_bulk_download_page.dart::_AlbumBulkDownloadPageState._toggleGroup",
     );
-    final count = _groupCount(start);
-    if (_blocked || (count == 0 && !_selectedGroups.contains(start))) return;
-    final selected = count == 0 || _selectedInGroup(start) == count;
-    setState(() {
-      AppLog.instance.trace(
-        "lib/pages/album_bulk_download_page.dart::_AlbumBulkDownloadPageState._toggleGroup.closure#1",
-      );
-      _selected.removeWhere((_, track) {
-        AppLog.instance.trace(
-          "lib/pages/album_bulk_download_page.dart::_AlbumBulkDownloadPageState._toggleGroup.closure#1.closure#1",
-        );
-        return _groupStart(_position(track)) == start;
-      });
-      _excludedPositions.removeWhere((position) {
-        AppLog.instance.trace(
-          "lib/pages/album_bulk_download_page.dart::_AlbumBulkDownloadPageState._toggleGroup.closure#1.closure#2",
-        );
-        return _groupStart(position) == start;
-      });
-      if (selected) {
-        _selectedGroups.remove(start);
-      } else {
-        _selectedGroups.add(start);
-      }
+    final available = _selectableCountInGroup(start);
+    if (_blocked || available == 0) return;
+    final selected = _selectedInGroup(start) == available;
+    _selected.removeWhere((_, track) {
+      return _groupStart(_position(track)) == start;
     });
+    _excludedPositions.removeWhere((position) {
+      return _groupStart(position) == start;
+    });
+    if (selected) {
+      _selectedGroups.remove(start);
+    } else {
+      _selectedGroups.add(start);
+    }
+    _bumpRevision();
   }
 
   Future<void> _loadGroup(int start) async {
@@ -760,92 +1212,222 @@ class _AlbumBulkDownloadPageState extends State<AlbumBulkDownloadPage> {
     if (_blocked || _total == 0) return;
     if (_selectedGroups.isNotEmpty || _selected.isNotEmpty) return _download();
     final epoch = _epoch;
-    final start = TextEditingController(text: '${(_page - 1) * _pageSize + 1}');
-    final end = TextEditingController(
+    final startCtl = TextEditingController(
+      text: '${(_page - 1) * _pageSize + 1}',
+    );
+    final endCtl = TextEditingController(
       text: '${math.min(_page * _pageSize, _total)}',
     );
-    final form = GlobalKey<FormState>();
-    final range = await showDialog<({int start, int end})>(
+    final palette = AppPalette.of(context);
+    final range = await showLocalPanel<({int start, int end})>(
       context: context,
-      builder: (context) {
-        AppLog.instance.trace(
-          "lib/pages/album_bulk_download_page.dart::_AlbumBulkDownloadPageState._chooseRange.closure#1",
-        );
-        return AlertDialog(
-          scrollable: true,
-          title: const Text('下载选定范围声音'),
-          content: Form(
-            key: form,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Text('按官方声音序号选择，包含起止集。也可返回列表勾选200集分段或单集。'),
-                TextFormField(
-                  controller: start,
-                  keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(labelText: '起始集'),
-                  validator: (value) {
-                    AppLog.instance.trace(
-                      "lib/pages/album_bulk_download_page.dart::_AlbumBulkDownloadPageState._chooseRange.closure#1.closure#1",
-                    );
-                    final number = int.tryParse(value?.trim() ?? '');
-                    return number == null || number < 1 || number > _total
-                        ? '请输入1到$_total之间的序号'
-                        : null;
-                  },
+      title: '下载范围',
+      height: 404,
+      builder: (sheetContext) => StatefulBuilder(
+        builder: (context, setSheet) {
+          final first = int.tryParse(startCtl.text.trim());
+          final last = int.tryParse(endCtl.text.trim());
+          final valid =
+              first != null &&
+              last != null &&
+              first >= 1 &&
+              last <= _total &&
+              last >= first;
+          final count = valid ? last - first + 1 : 0;
+          void apply(int start, int end) {
+            setSheet(() {
+              startCtl.text = '$start';
+              endCtl.text = '$end';
+            });
+          }
+
+          Widget box(TextEditingController controller, String label) {
+            return Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    label,
+                    style: TextStyle(
+                      fontSize: 9.5,
+                      height: 1.3,
+                      color: palette.textFaint,
+                    ),
+                  ),
+                  const SizedBox(height: 5),
+                  SizedBox(
+                    height: 42,
+                    child: TextField(
+                      controller: controller,
+                      keyboardType: TextInputType.number,
+                      onChanged: (_) => setSheet(() {}),
+                      style: TextStyle(
+                        fontSize: 13,
+                        color: palette.textPrimary,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                      decoration: InputDecoration(
+                        isDense: true,
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                        ),
+                        filled: true,
+                        fillColor: palette.sunken,
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(10),
+                          borderSide: BorderSide(
+                            color: valid ? palette.hairline : palette.accent,
+                          ),
+                        ),
+                        enabledBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(10),
+                          borderSide: BorderSide(
+                            color: valid ? palette.hairline : palette.accent,
+                          ),
+                        ),
+                        focusedBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(10),
+                          borderSide: BorderSide(
+                            color: valid
+                                ? palette.hairlineStrong
+                                : palette.accent,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            );
+          }
+
+          return Column(
+            children: [
+              Expanded(
+                child: ListView(
+                  padding: const EdgeInsets.fromLTRB(18, 2, 18, 8),
+                  children: [
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        box(startCtl, '起始集'),
+                        const Padding(
+                          padding: EdgeInsets.fromLTRB(10, 0, 10, 13),
+                          child: Text('—'),
+                        ),
+                        box(endCtl, '结束集'),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    Text(
+                      valid
+                          ? '将下载 第 $first 集 – 第 $last 集，共 $count 集'
+                          : '请输入 1–$_total 之间的序号，结束集不小于起始集',
+                      style: TextStyle(
+                        fontSize: 10,
+                        height: 1.5,
+                        color: valid ? palette.textSecondary : palette.accent,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        _RangePreset(
+                          label: '1–10',
+                          onTap: () => apply(1, math.min(10, _total)),
+                        ),
+                        _RangePreset(
+                          label: '11–20',
+                          onTap: () =>
+                              apply(math.min(11, _total), math.min(20, _total)),
+                        ),
+                        _RangePreset(
+                          label: '21–$_total',
+                          onTap: () => apply(math.min(21, _total), _total),
+                        ),
+                        _RangePreset(
+                          label: '全部',
+                          onTap: () => apply(1, _total),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    Container(
+                      padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+                      decoration: BoxDecoration(
+                        color: palette.sunken,
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Text(
+                        '已下载的集会自动跳过；本批会先预扣奖励听时，扣时结果不明时停止。',
+                        style: TextStyle(
+                          fontSize: 10.5,
+                          height: 1.8,
+                          color: palette.textSecondary,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
-                TextFormField(
-                  controller: end,
-                  keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(labelText: '结束集'),
-                  validator: (value) {
-                    AppLog.instance.trace(
-                      "lib/pages/album_bulk_download_page.dart::_AlbumBulkDownloadPageState._chooseRange.closure#1.closure#2",
-                    );
-                    final first = int.tryParse(start.text.trim());
-                    final last = int.tryParse(value?.trim() ?? '');
-                    if (first == null ||
-                        last == null ||
-                        last < first ||
-                        last > _total) {
-                      return '结束集须不小于起始集且不超过$_total';
-                    }
-                    return null;
-                  },
+              ),
+              SafeArea(
+                top: false,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(18, 4, 18, 12),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: SizedBox(
+                          height: 42,
+                          child: OutlinedButton(
+                            onPressed: () => Navigator.pop(sheetContext),
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: palette.textSecondary,
+                              side: BorderSide(color: palette.hairlineStrong),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(11),
+                              ),
+                            ),
+                            child: const Text('取消'),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        flex: 2,
+                        child: SizedBox(
+                          height: 42,
+                          child: FilledButton(
+                            onPressed: valid
+                                ? () => Navigator.pop(sheetContext, (
+                                    start: first,
+                                    end: last,
+                                  ))
+                                : null,
+                            style: FilledButton.styleFrom(
+                              backgroundColor: palette.accent,
+                              foregroundColor: palette.onAccent,
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(11),
+                              ),
+                            ),
+                            child: const Text('下载此范围'),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () {
-                AppLog.instance.trace(
-                  "lib/pages/album_bulk_download_page.dart::_AlbumBulkDownloadPageState._chooseRange.closure#1.closure#3",
-                );
-                return Navigator.pop(context);
-              },
-              child: const Text('取消'),
-            ),
-            FilledButton(
-              onPressed: () {
-                AppLog.instance.trace(
-                  "lib/pages/album_bulk_download_page.dart::_AlbumBulkDownloadPageState._chooseRange.closure#1.closure#4",
-                );
-                if (form.currentState!.validate()) {
-                  Navigator.pop(context, (
-                    start: int.parse(start.text.trim()),
-                    end: int.parse(end.text.trim()),
-                  ));
-                }
-              },
-              child: const Text('下载此范围'),
-            ),
-          ],
-        );
-      },
+              ),
+            ],
+          );
+        },
+      ),
     );
-    start.dispose();
-    end.dispose();
+    startCtl.dispose();
+    endCtl.dispose();
     if (range != null && mounted && epoch == _epoch) {
       await _download(range: range);
     }
@@ -911,6 +1493,7 @@ class _AlbumBulkDownloadPageState extends State<AlbumBulkDownloadPage> {
               AppLog.instance.trace(
                 "lib/pages/album_bulk_download_page.dart::_AlbumBulkDownloadPageState._download.closure#2",
               );
+              if (!_isSelectable(track)) return false;
               final position = _position(track);
               if (range != null) {
                 return position >= range.start && position <= range.end;
@@ -928,10 +1511,13 @@ class _AlbumBulkDownloadPageState extends State<AlbumBulkDownloadPage> {
           );
           return track.id;
         }).toSet();
+        if (tracks.isEmpty) {
+          throw const XmlyException('empty_selection', '所选声音均已下载，没有可下载的内容');
+        }
         if (ids.length != tracks.length ||
             tracks.map(_position).toSet().length != tracks.length ||
             (range == null &&
-                individuals.values.any((track) {
+                individuals.values.where(_isSelectable).any((track) {
                   AppLog.instance.trace(
                     "lib/pages/album_bulk_download_page.dart::_AlbumBulkDownloadPageState._download.closure#4",
                   );
@@ -1077,24 +1663,35 @@ class _AlbumBulkDownloadPageState extends State<AlbumBulkDownloadPage> {
     );
   }
 
-  Widget _trackRow(Track track) {
-    AppLog.instance.trace(
-      "lib/pages/album_bulk_download_page.dart::_AlbumBulkDownloadPageState._trackRow",
+  Widget _trackRow(Track track, {required bool isLast}) {
+    final colors = Theme.of(context).colorScheme;
+    return Padding(
+      padding: EdgeInsets.only(bottom: isLast ? 8 : 0),
+      child: Material(
+        color: colors.surfaceContainerLow,
+        borderRadius: BorderRadius.vertical(
+          bottom: Radius.circular(isLast ? 16 : 0),
+        ),
+        clipBehavior: isLast ? Clip.antiAlias : Clip.none,
+        child: ListenableBuilder(
+          listenable: _revision,
+          builder: (context, _) => _trackRowContent(track),
+        ),
+      ),
     );
+  }
+
+  Widget _trackRowContent(Track track) {
     final selected = _isSelected(track);
     final cached = _cachedBytes(track);
-    final task = _tasks[track.id];
-    final downloaded =
-        task?.state == DownloadState.completed &&
-        task?.outputMissing == false &&
-        task?.outputDeleted == false;
-    final hint = downloaded
-        ? '已下载'
-        : task != null
-        ? '已在下载列表中'
-        : null;
+    final downloaded = _downloaded.contains(track.id);
+    final busy = _busy.contains(track.id);
+    final selectable = !downloaded && !busy;
+    final hint = busy ? '已在下载列表中' : null;
+    final palette = AppPalette.of(context);
+    final colors = Theme.of(context).colorScheme;
     return InkWell(
-      onTap: _blocked
+      onTap: _blocked || !selectable
           ? null
           : () {
               AppLog.instance.trace(
@@ -1112,9 +1709,8 @@ class _AlbumBulkDownloadPageState extends State<AlbumBulkDownloadPage> {
                 width: 42,
                 child: Text(
                   '${_position(track)}',
-                  style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                    color: Theme.of(context).colorScheme.onSurfaceVariant,
-                  ),
+                  style: Theme.of(context).textTheme.labelMedium
+                      ?.copyWith(color: colors.onSurfaceVariant),
                 ),
               ),
               Expanded(
@@ -1124,12 +1720,17 @@ class _AlbumBulkDownloadPageState extends State<AlbumBulkDownloadPage> {
                   children: [
                     Text(
                       track.title.isEmpty ? '声音 ${track.number}' : track.title,
+                      style: downloaded || busy
+                          ? TextStyle(
+                              color: palette.textPrimary.withValues(alpha: .55),
+                            )
+                          : null,
                     ),
                     if (cached != null || hint != null) ...[
                       const SizedBox(height: 5),
                       DefaultTextStyle.merge(
                         style: TextStyle(
-                          color: Theme.of(context).colorScheme.onSurfaceVariant,
+                          color: colors.onSurfaceVariant,
                           fontSize: 12,
                         ),
                         child: Wrap(
@@ -1145,172 +1746,56 @@ class _AlbumBulkDownloadPageState extends State<AlbumBulkDownloadPage> {
                   ],
                 ),
               ),
-              _selection(
-                label: '${selected ? '取消选择' : '选择'}第${_position(track)}集',
-                selected: selected,
-                onPressed: _blocked
-                    ? null
-                    : () {
-                        AppLog.instance.trace(
-                          "lib/pages/album_bulk_download_page.dart::_AlbumBulkDownloadPageState._trackRow.closure#2",
-                        );
-                        return _toggleTrack(track);
-                      },
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _group(int start, {bool wide = false}) {
-    AppLog.instance.trace(
-      "lib/pages/album_bulk_download_page.dart::_AlbumBulkDownloadPageState._group",
-    );
-    final tracks = _groups[start] ?? const <Track>[];
-    final end = math.min(start + _groupSize - 1, _total);
-    final expanded = _expanded.contains(start);
-    final count = _selectedInGroup(start);
-    final selected =
-        count == _groupCount(start) &&
-        (count > 0 || _selectedGroups.contains(start));
-    final cached = tracks.fold<int>(0, (sum, track) {
-      AppLog.instance.trace(
-        "lib/pages/album_bulk_download_page.dart::_AlbumBulkDownloadPageState._group.closure#1",
-      );
-      return sum + (_cachedBytes(track) ?? 0);
-    });
-    final title = '第${start}集 – 第${end}集';
-    final inlineCache =
-        MediaQuery.sizeOf(context).width >= 400 &&
-        MediaQuery.textScalerOf(context).scale(17) <= 22;
-    final colors = Theme.of(context).colorScheme;
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: Material(
-        color: colors.surfaceContainerLow,
-        borderRadius: BorderRadius.circular(16),
-        clipBehavior: Clip.antiAlias,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-        ConstrainedBox(
-          key: _groupHeaders.putIfAbsent((wide, start), GlobalKey.new),
-          constraints: const BoxConstraints(minHeight: 60),
-          child: Row(
-            children: [
-              Expanded(
-                child: InkWell(
-                  onTap: _blocked
-                      ? null
-                      : () {
-                          AppLog.instance.trace(
-                            "lib/pages/album_bulk_download_page.dart::_AlbumBulkDownloadPageState._group.closure#2",
-                          );
-                          return _toggleExpanded(start, wide: wide);
-                        },
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 14,
-                      vertical: 14,
-                    ),
-                    child: Row(
-                      children: [
-                        Icon(
-                          expanded ? Icons.expand_more : Icons.chevron_right,
-                          size: 22,
+              if (downloaded)
+                Padding(
+                  padding: const EdgeInsets.only(left: 4, right: 8),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.check_circle_rounded,
+                        size: 17,
+                        color: palette.textFaint,
+                      ),
+                      const SizedBox(width: 4),
+                      Text(
+                        '已下载',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w500,
+                          color: palette.textFaint,
                         ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Text(title, style: const TextStyle(fontSize: 17)),
-                              if (cached > 0 && !inlineCache) ...[
-                                const SizedBox(height: 5),
-                                DefaultTextStyle.merge(
-                                  style: TextStyle(
-                                    color: Theme.of(context)
-                                        .colorScheme
-                                        .outline,
-                                  ),
-                                  child: _cacheLabel(cached),
-                                ),
-                              ],
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
+                      ),
+                    ],
                   ),
-                ),
-              ),
-              if (cached > 0 && inlineCache)
-                ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 128),
-                  child: DefaultTextStyle.merge(
+                )
+              else if (busy)
+                Padding(
+                  padding: const EdgeInsets.only(left: 4, right: 12),
+                  child: Text(
+                    '下载中',
                     style: TextStyle(
-                      color: Theme.of(context).colorScheme.outline,
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w500,
+                      color: palette.textFaint,
                     ),
-                    child: _cacheLabel(cached),
                   ),
-                ),
-              Padding(
-                padding: const EdgeInsets.only(right: 8),
-                child: _selection(
-                  label: '${selected ? '取消选择' : '选择'}$title',
+                )
+              else
+                _selection(
+                  label: '${selected ? '取消选择' : '选择'}第${_position(track)}集',
                   selected: selected,
-                  partial: count > 0 && !selected,
                   onPressed: _blocked
                       ? null
                       : () {
                           AppLog.instance.trace(
-                            "lib/pages/album_bulk_download_page.dart::_AlbumBulkDownloadPageState._group.closure#3",
+                            "lib/pages/album_bulk_download_page.dart::_AlbumBulkDownloadPageState._trackRow.closure#2",
                           );
-                          return _toggleGroup(start);
+                          return _toggleTrack(track);
                         },
                 ),
-              ),
             ],
           ),
-        ),
-        Divider(
-          height: 1,
-          indent: 46,
-          color: Theme.of(context).dividerColor.withValues(alpha: .12),
-        ),
-        if (expanded) ...[
-          if (_loadingGroups.contains(start))
-            const Padding(
-              padding: EdgeInsets.all(16),
-              child: Center(child: CircularProgressIndicator()),
-            )
-          else if (_groupErrors[start] case final error?)
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-              child: Row(
-                children: [
-                  Expanded(child: Text(error)),
-                  TextButton(
-                    onPressed: _blocked
-                        ? null
-                        : () {
-                            AppLog.instance.trace(
-                              "lib/pages/album_bulk_download_page.dart::_AlbumBulkDownloadPageState._group.closure#4",
-                            );
-                            _loadGroup(start);
-                          },
-                    child: const Text('重试'),
-                  ),
-                ],
-              ),
-            )
-          else
-            ...tracks.map(_trackRow),
-          ],
-          ],
         ),
       ),
     );
@@ -1362,7 +1847,8 @@ class _AlbumBulkDownloadPageState extends State<AlbumBulkDownloadPage> {
                       ? Theme.of(context).colorScheme.primary
                       : Theme.of(context).colorScheme.onSurface,
                   backgroundColor: active
-                      ? Theme.of(context).colorScheme.primary.withValues(alpha: .10)
+                      ? Theme.of(context).colorScheme.primary
+                            .withValues(alpha: .10)
                       : Theme.of(context).colorScheme.surfaceContainerLow,
                   shape: const StadiumBorder(),
                   padding: const EdgeInsets.symmetric(horizontal: 2),
@@ -1406,81 +1892,86 @@ class _AlbumBulkDownloadPageState extends State<AlbumBulkDownloadPage> {
       top: false,
       child: Padding(
         padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            if (wide)
-              OutlinedButton(
-                onPressed: _blocked || _total == 0
-                    ? null
-                    : () {
-                        AppLog.instance.trace(
-                          "lib/pages/album_bulk_download_page.dart::_AlbumBulkDownloadPageState._footer.closure#1",
-                        );
-                        _download(wholeAlbum: true);
-                      },
-                child: const Text('下载整个专辑', textAlign: TextAlign.center),
-              )
-            else
-              Wrap(
-                alignment: WrapAlignment.spaceBetween,
-                children: [
-                  TextButton(
-                    onPressed: _openDownloads,
-                    style: TextButton.styleFrom(
-                      foregroundColor: Theme.of(context).colorScheme.onSurface,
-                    ),
-                    child: const Text('我的下载'),
-                  ),
-                  TextButton(
-                    onPressed: _blocked || _total == 0
-                        ? null
-                        : () {
-                            AppLog.instance.trace(
-                              "lib/pages/album_bulk_download_page.dart::_AlbumBulkDownloadPageState._footer.closure#2",
-                            );
-                            _download(wholeAlbum: true);
-                          },
-                    child: const Text('下载整个专辑'),
-                  ),
-                ],
-              ),
-            if (wide) const SizedBox(height: 10),
-            FilledButton(
-              onPressed: _blocked || _total == 0 ? null : _chooseRange,
-              style: FilledButton.styleFrom(
-                backgroundColor: Theme.of(context).colorScheme.primary,
-                foregroundColor: Theme.of(context).colorScheme.onPrimary,
-                disabledBackgroundColor: Theme.of(context)
-                    .colorScheme
-                    .primary
-                    .withValues(alpha: .30),
-                disabledForegroundColor: Theme.of(context).colorScheme.onPrimary,
-                minimumSize: const Size(0, 48),
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 12,
-                ),
-                shape: const StadiumBorder(),
-              ),
-              child: _submitting
-                  ? SizedBox.square(
-                      dimension: 22,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        color: Theme.of(context).colorScheme.onPrimary,
+        child: ListenableBuilder(
+          listenable: _revision,
+          builder: (context, _) => Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (wide)
+                OutlinedButton(
+                  onPressed: _blocked || _total == 0
+                      ? null
+                      : () {
+                          AppLog.instance.trace(
+                            "lib/pages/album_bulk_download_page.dart::_AlbumBulkDownloadPageState._footer.closure#1",
+                          );
+                          _download(wholeAlbum: true);
+                        },
+                  child: const Text('下载整个专辑', textAlign: TextAlign.center),
+                )
+              else
+                Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  children: [
+                    TextButton(
+                      onPressed: _openDownloads,
+                      style: TextButton.styleFrom(
+                        foregroundColor: Theme.of(context)
+                            .colorScheme
+                            .onSurface,
                       ),
-                    )
-                  : Text(
-                      _selectedCount == 0
-                          ? '下载选定范围声音'
-                          : '下载选定范围声音（$_selectedCount）',
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(fontSize: 16),
+                      child: const Text('我的下载'),
                     ),
-            ),
-          ],
+                    TextButton(
+                      onPressed: _blocked || _total == 0
+                          ? null
+                          : () {
+                              AppLog.instance.trace(
+                                "lib/pages/album_bulk_download_page.dart::_AlbumBulkDownloadPageState._footer.closure#2",
+                              );
+                              _download(wholeAlbum: true);
+                            },
+                      child: const Text('下载整个专辑'),
+                    ),
+                  ],
+                ),
+              if (wide) const SizedBox(height: 10),
+              FilledButton(
+                onPressed: _blocked || _total == 0 ? null : _chooseRange,
+                style: FilledButton.styleFrom(
+                  backgroundColor: Theme.of(context).colorScheme.primary,
+                  foregroundColor: Theme.of(context).colorScheme.onPrimary,
+                  disabledBackgroundColor: Theme.of(context).colorScheme.primary
+                      .withValues(alpha: .30),
+                  disabledForegroundColor: Theme.of(context)
+                      .colorScheme
+                      .onPrimary,
+                  minimumSize: const Size(0, 48),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 12,
+                  ),
+                  shape: const StadiumBorder(),
+                ),
+                child: _submitting
+                    ? SizedBox.square(
+                        dimension: 22,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: Theme.of(context).colorScheme.onPrimary,
+                        ),
+                      )
+                    : Text(
+                        _selectedCount == 0
+                            ? '下载选定范围声音'
+                            : '下载选定范围声音（$_selectedCount）',
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(fontSize: 16),
+                      ),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -1624,9 +2115,12 @@ class _AlbumBulkDownloadPageState extends State<AlbumBulkDownloadPage> {
                         horizontal: 16,
                         vertical: 8,
                       ),
-                      child: Text(
-                        '已选择 $_selectedCount 集',
-                        style: const TextStyle(fontWeight: FontWeight.w600),
+                      child: ListenableBuilder(
+                        listenable: _revision,
+                        builder: (context, _) => Text(
+                          '已选择 $_selectedCount 集',
+                          style: const TextStyle(fontWeight: FontWeight.w600),
+                        ),
                       ),
                     ),
                     TextButton.icon(
@@ -1787,6 +2281,60 @@ class _AlbumBulkDownloadPageState extends State<AlbumBulkDownloadPage> {
       'Bulk download action failed',
       error: error,
       stackTrace: stack,
+    );
+  }
+}
+
+enum _BulkEntryKind { header, loading, error, track }
+
+class _BulkEntry {
+  const _BulkEntry({
+    required this.start,
+    required this.wide,
+    required this.kind,
+    this.track,
+    this.message,
+    this.isLast = false,
+  });
+
+  final int start;
+  final bool wide;
+  final _BulkEntryKind kind;
+  final Track? track;
+  final String? message;
+  final bool isLast;
+}
+
+class _RangePreset extends StatelessWidget {
+  const _RangePreset({required this.label, required this.onTap});
+
+  final String label;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
+    return Material(
+      color: palette.sunken,
+      borderRadius: BorderRadius.circular(999),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(999),
+        child: Container(
+          height: 28,
+          padding: const EdgeInsets.symmetric(horizontal: 11),
+          alignment: Alignment.center,
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 10,
+              height: 1.2,
+              color: palette.textSecondary,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

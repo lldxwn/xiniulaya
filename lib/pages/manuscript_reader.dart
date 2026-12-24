@@ -328,9 +328,8 @@ class _ManuscriptReaderState extends State<ManuscriptReader> {
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
             child: Text(
               '文稿',
-              style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                fontWeight: FontWeight.w600,
-              ),
+              style: Theme.of(context).textTheme.titleMedium
+                  ?.copyWith(fontWeight: FontWeight.w600),
             ),
           ),
         Expanded(

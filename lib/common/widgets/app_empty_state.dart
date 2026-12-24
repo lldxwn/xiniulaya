@@ -50,12 +50,12 @@ class AppEmptyState extends StatelessWidget {
         children: [
           DecoratedBox(
             decoration: BoxDecoration(
-              color: palette.accentSoft,
-              borderRadius: BorderRadius.circular(AppMetric.radiusDock),
+              color: palette.sunken,
+              borderRadius: BorderRadius.circular(17),
             ),
             child: SizedBox.square(
-              dimension: 120,
-              child: Icon(icon, size: 40, color: palette.accent),
+              dimension: 54,
+              child: Icon(icon, size: 24, color: palette.textFaint),
             ),
           ),
           const SizedBox(height: AppMetric.sectionGap),
@@ -117,7 +117,9 @@ class AppEmptyState extends StatelessWidget {
       vertical: AppMetric.sectionGap,
     );
     if (!scrollable) {
-      return Center(child: Padding(padding: padding, child: content));
+      return Center(
+        child: Padding(padding: padding, child: content),
+      );
     }
     return Center(
       child: SingleChildScrollView(padding: padding, child: content),

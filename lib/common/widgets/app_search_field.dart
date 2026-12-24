@@ -107,9 +107,19 @@ class _AppSearchFieldState extends State<AppSearchField> {
         onChanged: widget.onChanged,
         onSubmitted: widget.onSubmitted,
         textAlignVertical: TextAlignVertical.center,
-        style: TextStyle(fontSize: 14, color: palette.textPrimary),
+        style: TextStyle(fontSize: 14, height: 1.2, color: palette.textPrimary),
         decoration: InputDecoration(
+          isDense: true,
+          constraints: const BoxConstraints.tightFor(
+            height: AppMetric.fieldHeight,
+          ),
+          contentPadding: const EdgeInsets.symmetric(horizontal: 0),
           hintText: widget.hintText,
+          hintStyle: TextStyle(
+            fontSize: 14,
+            height: 1.2,
+            color: palette.textFaint,
+          ),
           counterText: maxLength == null ? null : '',
           prefixIcon: Icon(
             Icons.search_rounded,

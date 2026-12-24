@@ -4,7 +4,9 @@ import 'dart:typed_data';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
-import '../common/widgets/adaptive_text.dart';
+import '../common/theme.dart';
+import '../common/widgets/app_icon.dart';
+import '../common/widgets/app_controls.dart';
 import '../common/widgets/confirmation_dialog.dart';
 import '../models/xmly_models.dart';
 import '../services/account_service.dart';
@@ -14,9 +16,18 @@ import '../storage/app_storage.dart';
 import '../storage/config_archive.dart';
 
 class BackupPage extends StatefulWidget {
-  const BackupPage({required this.runtime, this.onChanged, super.key});
+  const BackupPage({
+    required this.runtime,
+    this.onChanged,
+    this.embedded = false,
+    super.key,
+  });
   final AppRuntime runtime;
   final VoidCallback? onChanged;
+
+  /// 宽屏（设置页右侧分栏）外层没有导航栏，需要页内标题；
+  /// 窄屏是一个带 AppTopBar 的路由，再画一遍标题就重复了。
+  final bool embedded;
 
   @override
   State<BackupPage> createState() {
@@ -343,6 +354,16 @@ class _BackupPageState extends State<BackupPage> {
     AppLog.instance.trace(
       "lib/pages/backup_page.dart::_BackupPageState._content",
     );
+    final palette = AppPalette.of(context);
+    final libraries = widget.runtime.storage.state['library'];
+    var bookmarks = 0;
+    if (libraries is Map) {
+      for (final entry in libraries.values) {
+        if (entry is Map && entry['bookmarks'] is List) {
+          bookmarks += (entry['bookmarks'] as List).length;
+        }
+      }
+    }
     return Center(
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 720),
@@ -351,17 +372,69 @@ class _BackupPageState extends State<BackupPage> {
             MediaQuery.sizeOf(context).width < 320 ? 8 : 16,
           ),
           children: [
-            AdaptiveText(
-              '备份与恢复',
-              style: Theme.of(context).textTheme.headlineSmall,
+            if (!widget.embedded)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(2, 6, 2, 4),
+                child: Text(
+                  '备份与恢复',
+                  style: TextStyle(
+                    fontSize: 22,
+                    height: 1.28,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: -.2,
+                    color: palette.textPrimary,
+                  ),
+                ),
+              ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(2, 0, 2, 14),
+              child: Container(
+                padding: const EdgeInsets.fromLTRB(12, 11, 12, 11),
+                decoration: BoxDecoration(
+                  color: palette.sunken,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Text(
+                  '默认备份设置、书签和任务记录，不包含音频、云端收藏与历史。',
+                  style: TextStyle(
+                    fontSize: 9.5,
+                    height: 1.8,
+                    color: palette.textSecondary,
+                  ),
+                ),
+              ),
             ),
-            const SizedBox(height: 20),
-            Card(
-              child: Column(
-                children: [
-                  SwitchListTile(
-                    title: const Text('包含登录信息'),
-                    subtitle: const Text('默认备份设置、书签和任务记录，不包含音频或云端收藏、历史'),
+            _BackupBlockLabel(label: '备份内容'),
+            const SizedBox(height: 8),
+            AppGroup(
+              children: [
+                _BackupContentRow(
+                  icon: 'i-settings',
+                  title: '偏好设置',
+                  caption: '九组偏好，含外观、播放与下载',
+                  value: '9 组',
+                ),
+                _BackupContentRow(
+                  icon: 'i-bookmark',
+                  title: '书签',
+                  caption: '位置、备注与所属专辑',
+                  value: '$bookmarks 条',
+                ),
+                _BackupContentRow(
+                  icon: 'i-dl',
+                  title: '下载任务',
+                  caption: '任务与分集进度，恢复后保持暂停',
+                  value: '包含',
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            AppGroup(
+              children: [
+                AppFieldRow(
+                  title: '包含登录信息',
+                  caption: '账号凭据与设备 ID，恢复后可免登录',
+                  child: Switch(
                     value: _includeAccount,
                     onChanged: _busy
                         ? null
@@ -370,32 +443,96 @@ class _BackupPageState extends State<BackupPage> {
                               "lib/pages/backup_page.dart::_BackupPageState._content.closure#1",
                             );
                             setState(() {
-                              AppLog.instance.trace(
-                                "lib/pages/backup_page.dart::_BackupPageState._content.closure#1.closure#1",
-                              );
                               _includeAccount = value;
                             });
                           },
                   ),
-                  if (_includeAccount)
-                    const Padding(
-                      padding: EdgeInsets.fromLTRB(16, 0, 16, 12),
-                      child: Text('未加密，包含登录凭据。请勿分享此备份。'),
-                    ),
-                  ListTile(
-                    leading: const Icon(Icons.save_alt),
-                    title: const AdaptiveText('导出备份'),
-                    enabled: !_busy,
-                    onTap: _busy ? null : _export,
+                ),
+              ],
+            ),
+            if (_includeAccount)
+              Padding(
+                padding: const EdgeInsets.only(top: 9),
+                child: Container(
+                  padding: const EdgeInsets.fromLTRB(11, 9, 11, 9),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFFDF3F2),
+                    borderRadius: BorderRadius.circular(10),
                   ),
-                  ListTile(
-                    leading: const Icon(Icons.settings_backup_restore),
-                    title: const AdaptiveText('恢复备份'),
-                    subtitle: const Text('先查看恢复内容，再确认'),
-                    enabled: !_busy,
-                    onTap: _busy ? null : _import,
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.lock_outline_rounded,
+                        size: 14,
+                        color: palette.accent,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          '未加密，包含登录凭据。请勿分享此备份。',
+                          style: TextStyle(
+                            fontSize: 9.5,
+                            height: 1.7,
+                            color: palette.accent,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
-                ],
+                ),
+              ),
+            const SizedBox(height: 14),
+            SizedBox(
+              height: 46,
+              child: FilledButton(
+                onPressed: _busy ? null : _export,
+                style: FilledButton.styleFrom(
+                  backgroundColor: palette.accent,
+                  foregroundColor: palette.onAccent,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(11),
+                  ),
+                  textStyle: const TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                child: const Text('导出备份'),
+              ),
+            ),
+            const SizedBox(height: 12),
+            _BackupBlockLabel(label: '恢复'),
+            const SizedBox(height: 8),
+            AppGroup(
+              children: [
+                AppFieldRow(
+                  title: '恢复备份',
+                  caption: '先查看内容，再确认覆盖',
+                  onTap: _busy ? null : _import,
+                  child: Icon(
+                    Icons.chevron_right,
+                    color: palette.textFaint,
+                    size: 20,
+                  ),
+                ),
+                AppFieldRow(
+                  title: '未完成任务',
+                  caption: '恢复后保持暂停，不会自行开始下载',
+                  child: Icon(
+                    Icons.pause_circle_outline_rounded,
+                    color: palette.textFaint,
+                    size: 20,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            Text(
+              '超过 64 MiB 会拒绝导出；下载目录失效时会要求重新选择。',
+              style: TextStyle(
+                fontSize: 9,
+                height: 1.7,
+                color: palette.textFaint,
               ),
             ),
             if (_busy)
@@ -413,6 +550,99 @@ class _BackupPageState extends State<BackupPage> {
               ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+class _BackupBlockLabel extends StatelessWidget {
+  const _BackupBlockLabel({required this.label});
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(left: 2),
+      child: Text(
+        label,
+        style: TextStyle(
+          fontSize: 10.5,
+          height: 1.2,
+          fontWeight: FontWeight.w600,
+          color: AppPalette.of(context).textFaint,
+        ),
+      ),
+    );
+  }
+}
+
+class _BackupContentRow extends StatelessWidget {
+  const _BackupContentRow({
+    required this.icon,
+    required this.title,
+    required this.caption,
+    required this.value,
+  });
+
+  final String icon;
+  final String title;
+  final String caption;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 9, 12, 9),
+      child: Row(
+        children: [
+          Container(
+            width: 26,
+            height: 26,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: palette.sunken,
+              borderRadius: BorderRadius.circular(7),
+            ),
+            child: AppIcon(icon, size: 15, color: palette.textSecondary),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  title,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    height: 1.3,
+                    fontWeight: FontWeight.w500,
+                    color: palette.textPrimary,
+                  ),
+                ),
+                Text(
+                  caption,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 9,
+                    height: 1.5,
+                    color: palette.textFaint,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Text(
+            value,
+            style: TextStyle(
+              fontSize: 10.5,
+              height: 1.2,
+              color: palette.textFaint,
+            ),
+          ),
+        ],
       ),
     );
   }

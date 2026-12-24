@@ -224,7 +224,9 @@ class CatalogueLocationHint {
       if (offset >= 0 || _id(row['albumId']) != album) throw _invalid;
       offset = index;
     }
-    if (offset < 0) throw _invalid;
+    if (offset < 0) {
+      throw const XmlyException('track_position_missing', '声音定位结果不含所选声音');
+    }
     return CatalogueLocationHint(
       albumId: album,
       trackId: track,
@@ -721,20 +723,31 @@ class XmlyDiscovery {
       if (entry.key != -1) _positiveInput(entry.key);
       _positiveInput(entry.value);
     }
+    final channelMode = metadataValueId != null;
+    final effectiveMetadata = Map<int, int>.of(metadata);
+    // 儿童频道（groupId 11）的接口要求带上根分类，否则筛选参数会被忽略。
+    if (channelMode && groupId == 11 && !effectiveMetadata.containsKey(-1)) {
+      effectiveMetadata[-1] = 6;
+    }
     final response = await client.request(
       'GET',
       XmlyClient.pcOrigin,
       '/simple-revision-for-pc/metadata/v2/channel/albums',
       query: {
-        'groupId': groupId,
+        // 选中子频道时必须用 metadataValueId 且不能同时传 groupId，
+        // 两者并存时服务端会退化成整个一级分类（所有子类返回同一列表）。
+        if (channelMode)
+          'metadataValueId': metadataValueId
+        else
+          'groupId': groupId,
+        if (channelMode || groupId == 11)
+          'metadata': jsonEncode({
+            for (final entry in effectiveMetadata.entries)
+              '${entry.key}': '${entry.value}',
+          }),
         'pageNum': page,
         'pageSize': 60,
         'sort': sort,
-        if (metadataValueId != null) 'metadataValueId': metadataValueId,
-        if (metadata.isNotEmpty)
-          'metadata': jsonEncode({
-            for (final entry in metadata.entries) '${entry.key}': entry.value,
-          }),
       },
       account: false,
       signed: false,
@@ -806,6 +819,7 @@ class XmlyDiscovery {
     required String albumId,
     required String trackId,
     int sort = 0,
+    void Function()? checkpoint,
   }) async {
     AppLog.instance.trace(
       'lib/api/xmly_discovery.dart::XmlyDiscovery.locateTrack',
@@ -815,6 +829,7 @@ class XmlyDiscovery {
     if (sort != 0 && sort != 1) {
       throw const XmlyException('invalid_sort', '排序方式无效', definitive: true);
     }
+    checkpoint?.call();
     final response = await client.request(
       'GET',
       XmlyClient.pcOrigin,
@@ -823,11 +838,43 @@ class XmlyDiscovery {
       account: false,
       signed: false,
     );
-    return CatalogueLocationHint.fromApi(
-      _object(response['data']),
-      albumId: album,
-      trackId: track,
-      sort: sort,
-    );
+    checkpoint?.call();
+    try {
+      return CatalogueLocationHint.fromApi(
+        _object(response['data']),
+        albumId: album,
+        trackId: track,
+        sort: sort,
+      );
+    } on XmlyException catch (error) {
+      if (error.code != 'track_position_missing') rethrow;
+    }
+    // Some published tracks have positionInAlbum=-1 on the web endpoint.
+    // Read verified catalogue slots only when that endpoint cannot locate them.
+    for (var page = 1; page <= xmlyMaxPage; page++) {
+      checkpoint?.call();
+      final result = await client.album(
+        album,
+        page: page,
+        ascending: sort == 0,
+      );
+      checkpoint?.call();
+      final total = result.total;
+      for (final item in result.tracks) {
+        if (item.number != track || item.albumId != album) continue;
+        final position = item.officialPosition!;
+        final offset = sort == 0 ? position - 1 : total - position;
+        return CatalogueLocationHint(
+          albumId: album,
+          trackId: track,
+          page: offset ~/ result.pageSize + 1,
+          pageSize: result.pageSize,
+          sort: sort,
+          indexInList: offset % result.pageSize,
+        );
+      }
+      if (page * result.pageSize >= total) break;
+    }
+    throw const XmlyException('missing_track', '专辑中没有找到所选声音，请刷新重试');
   }
 }

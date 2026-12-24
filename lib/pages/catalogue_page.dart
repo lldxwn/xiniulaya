@@ -3,7 +3,9 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
+import '../common/widgets/app_icon.dart';
 import '../common/widgets/app_scrollbar.dart';
 import '../api/xmly_catalogue.dart';
 import '../api/xmly_client.dart';
@@ -22,7 +24,6 @@ import '../services/app_log.dart';
 import '../services/app_runtime.dart';
 import '../services/download_service.dart';
 import 'album_introduction.dart';
-import 'album_action_bar.dart';
 import 'album_similar_section.dart';
 import 'album_bulk_download_page.dart';
 import 'anchor_page.dart';
@@ -712,6 +713,12 @@ class _DiscoveryPageState extends State<DiscoveryPage>
               autofocus: true,
               maxLength: 200,
               textInputAction: TextInputAction.search,
+              textAlignVertical: TextAlignVertical.center,
+              style: TextStyle(
+                fontSize: 14,
+                height: 1.2,
+                color: colors.onSurface,
+              ),
               decoration: InputDecoration(
                 hintText: '搜索专辑、声音、主播',
                 hintStyle: TextStyle(
@@ -776,20 +783,23 @@ class _DiscoveryPageState extends State<DiscoveryPage>
             isScrollable: true,
             tabAlignment: TabAlignment.center,
             labelPadding: const EdgeInsets.symmetric(horizontal: 12),
-            labelColor: colors.primary,
-            unselectedLabelColor: colors.onSurface,
+            // v7：当前 tab 墨色 12.5/600 + 20×2 朱砂下划线，其余 ink3。
+            labelColor: colors.onSurface,
+            unselectedLabelColor: Theme.of(context)
+                .colorScheme
+                .onSurfaceVariant,
             labelStyle: const TextStyle(
-              fontSize: 16,
+              fontSize: 12.5,
               fontWeight: FontWeight.w600,
             ),
             unselectedLabelStyle: const TextStyle(
-              fontSize: 16,
-              fontWeight: FontWeight.w500,
+              fontSize: 12.5,
+              fontWeight: FontWeight.w400,
             ),
             indicator: UnderlineTabIndicator(
-              borderSide: BorderSide(color: colors.primary, width: 3),
-              insets: const EdgeInsets.symmetric(horizontal: 8),
-              borderRadius: BorderRadius.circular(3),
+              borderSide: BorderSide(color: colors.primary, width: 2),
+              insets: const EdgeInsets.symmetric(horizontal: 12),
+              borderRadius: BorderRadius.circular(1),
             ),
             onTap: _selectKind,
             tabs: [
@@ -961,7 +971,7 @@ class _DiscoveryPageState extends State<DiscoveryPage>
     return ListTile(
       key: ValueKey('searchTrack-${track.id}'),
       contentPadding: const EdgeInsets.symmetric(horizontal: 4, vertical: 5),
-      leading: narrow ? null : CoverImage(uri: track.coverUrl, size: 48),
+      leading: narrow ? null : CoverImage(uri: track.displayCoverUrl, size: 48),
       title: Text(track.title, maxLines: 2, overflow: TextOverflow.ellipsis),
       subtitle: Text(
         '${track.album} · ${_duration(track.duration)}',
@@ -1368,6 +1378,7 @@ class _AlbumPageViewState extends State<AlbumPageView> {
   static const _pageSize = xmlyAlbumPageSize;
   final _actionChanges = ValueNotifier<int>(0);
   StreamSubscription<void>? _playerChanges;
+  Object? _playerSignature;
   Map<String, dynamic>? _overview;
   Map<String, dynamic>? _cloudProgress;
   Future<void>? _historyRead;
@@ -1418,7 +1429,7 @@ class _AlbumPageViewState extends State<AlbumPageView> {
       AppLog.instance.trace(
         "lib/pages/catalogue_page.dart::_AlbumPageViewState.initState.closure#1",
       );
-      if (mounted) setState(_actionsChanged);
+      _playerChanged();
     });
   }
 
@@ -1435,11 +1446,12 @@ class _AlbumPageViewState extends State<AlbumPageView> {
     oldWidget.runtime.removeListener(_runtimeChanged);
     widget.runtime.addListener(_runtimeChanged);
     _playerChanges?.cancel();
+    _playerSignature = null;
     _playerChanges = widget.runtime.player.changes.listen((_) {
       AppLog.instance.trace(
         "lib/pages/catalogue_page.dart::_AlbumPageViewState.didUpdateWidget.closure#1",
       );
-      if (mounted) setState(_actionsChanged);
+      _playerChanged();
     });
     _accountEpoch++;
     _continueBusy = false;
@@ -1480,6 +1492,36 @@ class _AlbumPageViewState extends State<AlbumPageView> {
     super.dispose();
   }
 
+  void _playerChanged() {
+    if (!mounted) return;
+    final player = widget.runtime.player;
+    final settings = player.effectiveSettings;
+    final signature = Object.hashAll([
+      player.current?.id,
+      player.playing,
+      player.loading,
+      player.cursor,
+      player.queue.length,
+      player.playbackIdentity,
+      player.playbackEpoch,
+      player.sourceKind,
+      player.error,
+      player.warning,
+      settings.loopMode,
+      settings.speed,
+      settings.volume,
+      settings.autoNext,
+    ]);
+    if (signature != _playerSignature) {
+      _playerSignature = signature;
+      setState(_actionsChanged);
+      return;
+    }
+    // Position-only ticks: refresh compact action widgets without rebuilding
+    // the whole episode list every second.
+    _actionsChanged();
+  }
+
   void _runtimeChanged() {
     AppLog.instance.trace(
       "lib/pages/catalogue_page.dart::_AlbumPageViewState._runtimeChanged",
@@ -1495,6 +1537,14 @@ class _AlbumPageViewState extends State<AlbumPageView> {
     _libraryRevision = widget.runtime.libraryRevision;
     final downloads = widget.runtime.downloads.tasks;
     final cached = widget.runtime.albumCache[widget.albumId];
+    final downloadsChanged = !listEquals(downloads, _observedDownloads);
+    final cacheChanged = !identical(cached, _observedCache);
+    if (!accountChanged &&
+        !libraryChanged &&
+        !downloadsChanged &&
+        !cacheChanged) {
+      return;
+    }
     setState(() {
       AppLog.instance.trace(
         "lib/pages/catalogue_page.dart::_AlbumPageViewState._runtimeChanged.closure#1",
@@ -1513,8 +1563,7 @@ class _AlbumPageViewState extends State<AlbumPageView> {
         _offline = false;
         _clearSelection();
       }
-      if (!listEquals(downloads, _observedDownloads) ||
-          !identical(cached, _observedCache)) {
+      if (downloadsChanged || cacheChanged) {
         _observedDownloads = downloads;
         _observedCache = cached;
         _downloaded = _completedTrackIds();
@@ -1860,30 +1909,106 @@ class _AlbumPageViewState extends State<AlbumPageView> {
     AppLog.instance.trace(
       "lib/pages/catalogue_page.dart::_AlbumPageViewState._footer",
     );
+    final palette = AppPalette.of(context);
+    final record = _continueRecord;
+    final position = record?.track.officialPosition;
+    final at = record == null ? '' : _duration(record.position);
+    final label = record == null
+        ? (_suggestedTrackId == null ? '开始播放' : '播放')
+        : '${position == null ? '继续播放' : '继续第 $position 集'}'
+              '${at.isEmpty ? '' : ' · $at'}';
+    // v7 第06屏底栏：80dp，左两格 44 宽「选集 / 下载」，右边一颗主按钮。
+    Widget action(String label, String icon) {
+      return SizedBox(
+        width: 44,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            AppIcon(icon, size: 18, color: palette.textSecondary),
+            const SizedBox(height: 2),
+            Text(
+              label,
+              maxLines: 1,
+              style: TextStyle(
+                fontSize: 9,
+                height: 1.2,
+                color: palette.textSecondary,
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
     return ListenableBuilder(
       listenable: _actionChanges,
-      builder: (context, _) {
-        AppLog.instance.trace(
-          "lib/pages/catalogue_page.dart::_AlbumPageViewState._footer.closure#1",
-        );
-        final record = _continueRecord;
-        final title = record?.track.title ?? '';
-        return AlbumActionBar(
-          subscribed: _subscribed,
-          subscriptionBusy: _subscriptionBusy,
-          subscriptionError: _subscriptionError,
-          onSubscribe: _changeSubscription,
-          playBusy: _continueBusy,
-          playLabel: record == null
-              ? _suggestedTrackId == null
-                    ? '开始播放'
-                    : '播放'
-              : title.isEmpty
-              ? '续播'
-              : '续播 · $title',
-          onPlay: _album == null ? null : _continuePlayback,
-        );
-      },
+      builder: (context, _) => DecoratedBox(
+        decoration: BoxDecoration(
+          color: palette.raised,
+          border: Border(top: BorderSide(color: palette.hairline)),
+        ),
+        child: SafeArea(
+          top: false,
+          child: SizedBox(
+            height: 80,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(14, 0, 14, 6),
+              child: Row(
+                children: [
+                  InkResponse(
+                    onTap: _busy ? null : _chooseRange,
+                    radius: 24,
+                    child: action('选集', 'i-list'),
+                  ),
+                  const SizedBox(width: 7),
+                  InkResponse(
+                    onTap: _album == null ? null : _openBulkDownload,
+                    radius: 24,
+                    child: action('下载', 'i-dl'),
+                  ),
+                  const SizedBox(width: 7),
+                  Expanded(
+                    child: SizedBox(
+                      height: 44,
+                      child: Material(
+                        color: palette.textPrimary,
+                        borderRadius: BorderRadius.circular(11),
+                        clipBehavior: Clip.antiAlias,
+                        child: InkWell(
+                          onTap: _album == null || _continueBusy
+                              ? null
+                              : _continuePlayback,
+                          child: Center(
+                            child: _continueBusy
+                                ? SizedBox(
+                                    width: 18,
+                                    height: 18,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                      color: palette.onAccent,
+                                    ),
+                                  )
+                                : Text(
+                                    label,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w600,
+                                      color: palette.onAccent,
+                                    ),
+                                  ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 
@@ -2324,7 +2449,7 @@ class _AlbumPageViewState extends State<AlbumPageView> {
           id: widget.albumId,
           title: tracks.first.album,
           artist: tracks.first.artist,
-          coverUrl: tracks.first.coverUrl,
+          coverUrl: tracks.first.displayCoverUrl,
         );
     _showCached(page, orderedTracks: _orderedForDisplay(tracks));
   }
@@ -2650,9 +2775,11 @@ class _AlbumPageViewState extends State<AlbumPageView> {
       "lib/pages/catalogue_page.dart::_AlbumPageViewState._trackExtent.get",
     );
     final scaler = MediaQuery.textScalerOf(context);
-    // Title (15/1.35) + metadata (11/1.3) + 8dp padding on both sides.
-    return (scaler.scale(15) * 1.35 + scaler.scale(11) * 1.3 + 18).clamp(
-      52.0,
+    // Title (12.5/1.35) + metadata (10/1.3) + 3dp gap + 20dp padding，
+    // 再留 6dp 余量：itemExtent 是硬约束，字体按像素取整后哪怕多 0.125dp
+    // 都会整行画黄黑溢出条。
+    return (scaler.scale(12.5) * 1.35 + scaler.scale(10) * 1.3 + 29).clamp(
+      56.0,
       double.infinity,
     );
   }
@@ -2962,104 +3089,87 @@ class _AlbumPageViewState extends State<AlbumPageView> {
       "lib/pages/catalogue_page.dart::_AlbumPageViewState._orderControl",
     );
     final palette = AppPalette.of(context);
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 2, 8, 4),
-      child: Row(
-        children: [
-          Material(
-            color: palette.sunken,
-            borderRadius: BorderRadius.circular(8),
-            child: InkWell(
-              key: const ValueKey('albumOrderToggle'),
-              borderRadius: BorderRadius.circular(8),
-              onTap: _busy
-                  ? null
-                  : () {
-                      AppLog.instance.trace(
-                        "lib/pages/catalogue_page.dart::_AlbumPageViewState._orderControl.closure#1",
-                      );
-                      _setOrder(!_ascending);
-                    },
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(9, 7, 11, 7),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(
-                      Icons.swap_vert_rounded,
-                      size: 16,
-                      color: palette.textSecondary,
+    // v7 第06屏工具栏：集数（可点选范围）· 排序 · 批量 · 多选 · 专辑内搜索。
+    Widget chip({
+      required String label,
+      IconData? trailing,
+      bool active = false,
+      VoidCallback? onTap,
+    }) {
+      return SizedBox(
+        height: 28,
+        child: Material(
+          color: active ? palette.textPrimary : Colors.transparent,
+          shape: StadiumBorder(
+            side: BorderSide(
+              color: active ? palette.textPrimary : palette.hairlineStrong,
+            ),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: onTap,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    label,
+                    maxLines: 1,
+                    style: TextStyle(
+                      fontSize: 10.5,
+                      height: 1.2,
+                      fontWeight: active ? FontWeight.w600 : FontWeight.w400,
+                      color: active ? palette.onAccent : palette.textSecondary,
                     ),
-                    const SizedBox(width: 4),
-                    Text(
-                      _ascending ? '从旧到新' : '从新到旧',
-                      maxLines: 1,
-                      style: TextStyle(
-                        fontSize: 12.5,
-                        height: 1.2,
-                        fontWeight: FontWeight.w500,
-                        color: palette.textSecondary,
-                      ),
+                  ),
+                  if (trailing != null) ...[
+                    const SizedBox(width: 2),
+                    Icon(
+                      trailing,
+                      size: 14,
+                      color: active ? palette.onAccent : palette.textFaint,
                     ),
                   ],
-                ),
+                ],
               ),
             ),
           ),
+        ),
+      );
+    }
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(14, 10, 12, 10),
+      child: Row(
+        children: [
+          chip(
+            label: '共 $_catalogueTotal 集',
+            trailing: Icons.expand_more_rounded,
+            active: _rangeStart != null,
+            onTap: _busy ? null : _chooseRange,
+          ),
           const Spacer(),
-          IconButton(
-            tooltip: '搜索本专辑',
-            visualDensity: VisualDensity.compact,
-            onPressed: _album == null ? null : _openSearch,
-            icon: Icon(
-              Icons.search_rounded,
-              size: 20,
-              color: palette.textSecondary,
-            ),
+          chip(
+            label: _ascending ? '从旧到新' : '从新到旧',
+            onTap: _busy ? null : () => _setOrder(!_ascending),
           ),
-          IconButton(
-            tooltip: '批量下载',
-            visualDensity: VisualDensity.compact,
-            onPressed: _album == null ? null : _openBulkDownload,
-            icon: Icon(
-              Icons.download_rounded,
-              size: 20,
-              color: palette.textSecondary,
-            ),
+          const SizedBox(width: 6),
+          chip(label: '批量', onTap: _album == null ? null : _openBulkDownload),
+          const SizedBox(width: 6),
+          chip(
+            label: _selectionMode ? '退出' : '多选',
+            active: _selectionMode,
+            onTap: () => setState(() {
+              if (_selectionMode) {
+                _clearSelection();
+              } else {
+                _selectionMode = true;
+              }
+            }),
           ),
-          TextButton(
-            onPressed: _busy ? null : _chooseRange,
-            style: TextButton.styleFrom(
-              foregroundColor: _rangeStart == null
-                  ? palette.textFaint
-                  : palette.accent,
-              minimumSize: const Size(0, 36),
-              padding: const EdgeInsets.symmetric(horizontal: 6),
-              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  '共$_catalogueTotal集',
-                  maxLines: 1,
-                  style: const TextStyle(
-                    fontSize: 12,
-                    height: 1.2,
-                    fontFeatures: [FontFeature.tabularFigures()],
-                  ),
-                ),
-                const SizedBox(width: 1),
-                Icon(
-                  Icons.expand_more_rounded,
-                  size: 15,
-                  color: _rangeStart == null
-                      ? palette.textFaint
-                      : palette.accent,
-                ),
-              ],
-            ),
-          ),
+          const SizedBox(width: 6),
+          chip(label: '搜索', onTap: _album == null ? null : _openSearch),
         ],
       ),
     );
@@ -3240,7 +3350,15 @@ class _AlbumPageViewState extends State<AlbumPageView> {
         );
         return IconButton(
           tooltip: '声音操作',
-          icon: const Icon(Icons.more_vert),
+          iconSize: 18,
+          padding: EdgeInsets.zero,
+          visualDensity: VisualDensity.compact,
+          constraints: const BoxConstraints.tightFor(width: 32, height: 30),
+          icon: AppIcon(
+            'i-more',
+            size: 18,
+            color: AppPalette.of(context).textFaint,
+          ),
           onPressed: _busy || _favoriteBusy
               ? null
               : () {
@@ -3295,20 +3413,27 @@ class _AlbumPageViewState extends State<AlbumPageView> {
         final task = await _localDownload(track);
         if (!current()) return;
         final palette = AppPalette.of(context);
-        Widget row(String label, IconData icon) {
+        Widget row(String label, String icon, {bool danger = false}) {
           AppLog.instance.trace(
             "lib/pages/catalogue_page.dart::_AlbumPageViewState._openTrackMenu.closure#1.row",
           );
+          final color = danger
+              ? const Color(0xFFB03A32)
+              : palette.textSecondary;
           return Row(
             children: [
-              Icon(icon, size: 18, color: palette.textSecondary),
+              AppIcon(icon, size: 18, color: color),
               const SizedBox(width: 12),
               Expanded(
                 child: Text(
                   label,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontSize: 14.5),
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    height: 1.3,
+                    color: danger ? color : palette.textPrimary,
+                  ),
                 ),
               ),
             ],
@@ -3321,39 +3446,39 @@ class _AlbumPageViewState extends State<AlbumPageView> {
           items: [
             PopupMenuItem(
               value: 'play',
-              height: 46,
-              child: row('播放', Icons.play_arrow_rounded),
+              height: 48,
+              child: row('播放此集', 'i-play'),
             ),
             PopupMenuItem(
               value: 'queue',
-              height: 46,
-              child: row('加入播放队列', Icons.queue_music_rounded),
+              height: 48,
+              child: row('加入播放队列', 'i-list'),
             ),
             PopupMenuItem(
               value: 'next',
-              height: 46,
-              child: row('下一集播放', Icons.playlist_play_rounded),
+              height: 48,
+              child: row('下一集播放', 'i-next'),
             ),
             PopupMenuDivider(height: 1, color: palette.hairline),
             if (task != null)
               PopupMenuItem(
                 value: 'delete',
-                height: 46,
-                child: row('删除已下载文件', Icons.delete_outline_rounded),
+                height: 48,
+                child: row('删除已下载文件', 'i-trash', danger: true),
               )
             else
               PopupMenuItem(
                 value: 'download',
-                height: 46,
-                child: row('下载', Icons.download_rounded),
+                height: 48,
+                child: row('下载', 'i-dl'),
               ),
             if (client.accountAvailable)
               _FavoriteMenuItem(client: client, trackId: track.id)
             else
               PopupMenuItem(
                 value: 'favorite',
-                height: 46,
-                child: row('收藏（需登录）', Icons.favorite_border_rounded),
+                height: 48,
+                child: row('收藏', 'i-heart'),
               ),
           ],
         );
@@ -3379,6 +3504,9 @@ class _AlbumPageViewState extends State<AlbumPageView> {
             );
             _error = '请先登录后收藏声音';
           });
+          // 弹层已经关掉，必须再给一次可见提示，否则就是“点了没反应”。
+          ScaffoldMessenger.maybeOf(context)
+              ?.showSnackBar(const SnackBar(content: Text('登录后才能收藏声音')));
           return;
         }
         final desired = action == 'favorite';
@@ -3510,16 +3638,18 @@ class _AlbumPageViewState extends State<AlbumPageView> {
         : '${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}';
   }
 
-  Uri? _albumImage(Object? value) {
+  Uri? _albumImage(Object? value, {bool original = false}) {
     AppLog.instance.trace(
       "lib/pages/catalogue_page.dart::_AlbumPageViewState._albumImage",
     );
     final uri = Uri.tryParse('$value');
-    return uri != null &&
-            uri.host.isNotEmpty &&
-            (uri.scheme == 'http' || uri.scheme == 'https')
-        ? uri.replace(scheme: 'https')
-        : null;
+    if (uri == null ||
+        uri.host.isEmpty ||
+        (uri.scheme != 'http' && uri.scheme != 'https')) {
+      return null;
+    }
+    final secure = uri.replace(scheme: 'https');
+    return original ? xmlyOriginalCover(secure) : secure;
   }
 
   Uri? get _posterUrl {
@@ -3528,8 +3658,61 @@ class _AlbumPageViewState extends State<AlbumPageView> {
     );
     final poster = _albumImage(
       xmlyMap(xmlyMap(_overview?['album'])['ocMap'])['coverBigPath'],
+      original: true,
     );
     return poster?.toString() == _unavailablePoster ? null : poster;
+  }
+
+  /// v7 `.pill`：28dp 胶囊，订阅态用墨色实心。
+  Widget _heroPill({
+    required String label,
+    bool active = false,
+    VoidCallback? onTap,
+  }) {
+    final palette = AppPalette.of(context);
+    return SizedBox(
+      height: 30,
+      child: Material(
+        color: active ? palette.textPrimary : Colors.transparent,
+        shape: StadiumBorder(
+          side: BorderSide(
+            color: active ? palette.textPrimary : palette.hairlineStrong,
+          ),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            child: Center(
+              child: Text(
+                label,
+                maxLines: 1,
+                style: TextStyle(
+                  fontSize: 11.5,
+                  height: 1.2,
+                  fontWeight: active ? FontWeight.w600 : FontWeight.w400,
+                  color: active ? palette.onAccent : palette.textSecondary,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 没有引入 share_plus：复制标题与链接到剪贴板，给出确定结论。
+  Future<void> _shareAlbum() async {
+    final album = _album;
+    if (album == null) return;
+    final text =
+        '${album.title} · ${album.artist}\n'
+        'https://www.ximalaya.com/album/${widget.albumId}';
+    await Clipboard.setData(ClipboardData(text: text));
+    if (!mounted) return;
+    ScaffoldMessenger.maybeOf(context)
+        ?.showSnackBar(const SnackBar(content: Text('专辑链接已复制')));
   }
 
   Widget _albumHero(
@@ -3544,7 +3727,9 @@ class _AlbumPageViewState extends State<AlbumPageView> {
     final palette = AppPalette.of(context);
     final publicAlbum = xmlyMap(xmlyMap(_overview?['album'])['baseAlbum']);
     final poster = _posterUrl;
-    final cover = _albumImage(publicAlbum['coverLarge']) ?? album.coverUrl;
+    final cover =
+        _albumImage(publicAlbum['coverLarge'], original: true) ??
+        album.coverUrl;
     final anchor = _anchorData;
     final score = xmlyMap(_albumData['albumRecScore']);
     final other = xmlyMap(_overview?['otherData']);
@@ -3644,13 +3829,14 @@ class _AlbumPageViewState extends State<AlbumPageView> {
                     uri:
                         _albumImage(anchor['smallLogo']) ??
                         album.anchorAvatarUrl,
-                    size: 24,
+                    size: 18,
                   ),
                 ),
                 label: Text(
                   '${anchor['nickName'] ?? album.artist}',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 10.5, height: 1.3),
                 ),
               ),
             ),
@@ -3682,19 +3868,23 @@ class _AlbumPageViewState extends State<AlbumPageView> {
           overflow: TextOverflow.ellipsis,
           style: TextStyle(
             color: foreground,
-            fontSize: compact ? 20 : 23,
-            fontWeight: FontWeight.w500,
+            fontSize: 17,
+            height: 1.28,
+            fontWeight: FontWeight.w600,
+            letterSpacing: -.2,
           ),
         ),
         const SizedBox(height: 6),
         author,
-        if ('${anchor['ptitle'] ?? ''}'.isNotEmpty)
+        if ('${anchor['ptitle'] ?? ''}'.isNotEmpty) ...[
+          const SizedBox(height: 5),
           Text(
             '${anchor['ptitle']}',
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
-            style: TextStyle(color: secondary, fontSize: 12),
+            style: TextStyle(color: secondary, fontSize: 12, height: 1.35),
           ),
+        ],
       ],
     );
     final statistics = stats.isEmpty
@@ -3712,10 +3902,10 @@ class _AlbumPageViewState extends State<AlbumPageView> {
               final cellWidth =
                   (constraints.maxWidth - 12 * (columns - 1)) / columns;
               return Padding(
-                padding: const EdgeInsets.symmetric(vertical: 18),
+                padding: const EdgeInsets.symmetric(vertical: 14),
                 child: Wrap(
                   spacing: 12,
-                  runSpacing: 14,
+                  runSpacing: 12,
                   children: [
                     for (final stat in stats)
                       SizedBox(
@@ -3729,7 +3919,8 @@ class _AlbumPageViewState extends State<AlbumPageView> {
                               child: Text(
                                 stat.value,
                                 style: TextStyle(
-                                  fontSize: compact ? 20 : 21,
+                                  fontSize: 15,
+                                  height: 1.2,
                                   fontWeight: FontWeight.w600,
                                   color: foreground,
                                   fontFeatures: const [
@@ -3743,7 +3934,11 @@ class _AlbumPageViewState extends State<AlbumPageView> {
                               stat.label,
                               maxLines: 2,
                               overflow: TextOverflow.ellipsis,
-                              style: TextStyle(fontSize: 12, color: secondary),
+                              style: TextStyle(
+                                fontSize: 9.5,
+                                height: 1.3,
+                                color: secondary,
+                              ),
                             ),
                           ],
                         ),
@@ -3763,26 +3958,55 @@ class _AlbumPageViewState extends State<AlbumPageView> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          Row(
+            children: [
+              _heroPill(
+                label: _subscribed == true ? '已订阅' : '订阅',
+                active: _subscribed == true,
+                onTap: _subscriptionBusy ? null : _changeSubscription,
+              ),
+              const SizedBox(width: 8),
+              _heroPill(label: '分享', onTap: _shareAlbum),
+            ],
+          ),
+          if (_subscriptionError != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Text(
+                _subscriptionError!,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 10.5, color: palette.accent),
+              ),
+            ),
           if (tags.isNotEmpty)
             Padding(
-              padding: const EdgeInsets.only(bottom: 10),
+              padding: const EdgeInsets.only(top: 12, bottom: 12),
               child: Wrap(
                 spacing: 8,
-                runSpacing: 6,
+                runSpacing: 8,
                 children: [
                   for (final tag in tags)
                     Container(
                       padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 3,
+                        horizontal: 10,
+                        vertical: 5,
                       ),
                       decoration: BoxDecoration(
-                        color: palette.raised,
+                        color: palette.accentSoft,
                         borderRadius: BorderRadius.circular(999),
+                        border: Border.all(
+                          color: palette.accent.withValues(alpha: .18),
+                        ),
                       ),
                       child: Text(
                         tag,
-                        style: TextStyle(color: secondary, fontSize: 12),
+                        style: TextStyle(
+                          color: palette.accent,
+                          fontSize: 11,
+                          height: 1.25,
+                          fontWeight: FontWeight.w500,
+                        ),
                       ),
                     ),
                 ],
@@ -3884,6 +4108,7 @@ class _AlbumPageViewState extends State<AlbumPageView> {
             ),
             child: content,
           );
+        final posterHeight = (constraints.maxWidth * .85).clamp(200.0, 468.0);
         return Container(
           color: palette.bg,
           child: Stack(
@@ -3893,48 +4118,71 @@ class _AlbumPageViewState extends State<AlbumPageView> {
                   top: 0,
                   left: 0,
                   right: 0,
-                  height: (constraints.maxWidth * .85).clamp(200.0, 468.0),
-                  child: Image(
-                    image: LoggedNetworkImage(poster.toString()),
-                    fit: BoxFit.cover,
-                    alignment: Alignment.topCenter,
-                    excludeFromSemantics: true,
-                    errorBuilder: (_, _, _) {
-                      AppLog.instance.trace(
-                        "lib/pages/catalogue_page.dart::_AlbumPageViewState._albumHero.closure#7.closure#1",
-                      );
-                      WidgetsBinding.instance.addPostFrameCallback((_) {
-                        AppLog.instance.trace(
-                          "lib/pages/catalogue_page.dart::_AlbumPageViewState._albumHero.closure#7.closure#1.closure#1",
-                        );
-                        if (mounted && _posterUrl == poster)
-                          setState(() {
+                  height: posterHeight,
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      Image(
+                        image: ResizeImage(
+                          LoggedNetworkImage(poster.toString()),
+                          width:
+                              ((constraints.maxWidth *
+                                          MediaQuery.devicePixelRatioOf(
+                                            context,
+                                          ))
+                                      .round())
+                                  .clamp(320, 1400),
+                          allowUpscaling: false,
+                        ),
+                        fit: BoxFit.cover,
+                        alignment: Alignment.topCenter,
+                        excludeFromSemantics: true,
+                        gaplessPlayback: true,
+                        errorBuilder: (_, _, _) {
+                          AppLog.instance.trace(
+                            "lib/pages/catalogue_page.dart::_AlbumPageViewState._albumHero.closure#7.closure#1",
+                          );
+                          WidgetsBinding.instance.addPostFrameCallback((_) {
                             AppLog.instance.trace(
-                              "lib/pages/catalogue_page.dart::_AlbumPageViewState._albumHero.closure#7.closure#1.closure#1.closure#1",
+                              "lib/pages/catalogue_page.dart::_AlbumPageViewState._albumHero.closure#7.closure#1.closure#1",
                             );
-                            _unavailablePoster = poster.toString();
+                            if (mounted && _posterUrl == poster)
+                              setState(() {
+                                AppLog.instance.trace(
+                                  "lib/pages/catalogue_page.dart::_AlbumPageViewState._albumHero.closure#7.closure#1.closure#1.closure#1",
+                                );
+                                _unavailablePoster = poster.toString();
+                              });
                           });
-                      });
-                      return const SizedBox.shrink();
-                    },
+                          return const SizedBox.shrink();
+                        },
+                      ),
+                      if (Theme.of(context).brightness == Brightness.dark)
+                        const Positioned.fill(
+                          child: IgnorePointer(
+                            child: ColoredBox(color: Color(0x1F000000)),
+                          ),
+                        ),
+                      // 渐变只在背景图范围内过渡到页面底色，底边完全融入，
+                      // 避免顶部文字正好跨在图片硬边上。
+                      DecoratedBox(
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(
+                            begin: Alignment.topCenter,
+                            end: Alignment.bottomCenter,
+                            colors: [
+                              palette.bg.withValues(alpha: 0),
+                              palette.bg.withValues(alpha: .52),
+                              palette.bg.withValues(alpha: .88),
+                              palette.bg,
+                            ],
+                            stops: const [0, .42, .76, 1],
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
-              Positioned.fill(
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.topCenter,
-                      end: Alignment.bottomCenter,
-                      colors: [
-                        palette.bg.withValues(alpha: 0),
-                        palette.bg.withValues(alpha: .82),
-                        palette.bg,
-                      ],
-                      stops: [0, .58, 1],
-                    ),
-                  ),
-                ),
-              ),
               DefaultTextStyle(
                 style: TextStyle(color: palette.textSecondary, fontSize: 14),
                 child: content,
@@ -3943,6 +4191,43 @@ class _AlbumPageViewState extends State<AlbumPageView> {
           ),
         );
       },
+    );
+  }
+
+  double _tabDrag = 0;
+
+  void _selectTab(int index) {
+    AppLog.instance.trace(
+      "lib/pages/catalogue_page.dart::_AlbumPageViewState._selectTab",
+    );
+    final next = index.clamp(0, 2);
+    if (next == _tab) return;
+    setState(() {
+      _tab = next;
+    });
+  }
+
+  void _onTabDragUpdate(DragUpdateDetails details) {
+    _tabDrag += details.primaryDelta ?? 0;
+  }
+
+  void _onTabDragEnd(DragEndDetails details) {
+    final dx = _tabDrag;
+    final velocity = details.primaryVelocity ?? 0;
+    _tabDrag = 0;
+    if (dx < -48 || velocity < -320) {
+      _selectTab(_tab + 1);
+    } else if (dx > 48 || velocity > 320) {
+      _selectTab(_tab - 1);
+    }
+  }
+
+  Widget _swipeable(Widget child) {
+    return GestureDetector(
+      behavior: HitTestBehavior.translucent,
+      onHorizontalDragUpdate: _onTabDragUpdate,
+      onHorizontalDragEnd: _onTabDragEnd,
+      child: child,
     );
   }
 
@@ -3957,24 +4242,18 @@ class _AlbumPageViewState extends State<AlbumPageView> {
         border: Border(bottom: BorderSide(color: palette.hairline)),
       ),
       child: AppSegmentedTabs(
-        labels: const ['节目列表', '评价', '找相似'],
+        // v7 第06屏：Tab 上带真实数量，一眼知道专辑有多少集、多少条评价。
+        labels: [
+          '节目 ${_catalogueTotal > 0 ? _catalogueTotal : ''}'.trim(),
+          '评价',
+          '找相似',
+        ],
         progress: _tab.toDouble(),
         selected: _tab,
         padding: const EdgeInsets.symmetric(
           horizontal: AppMetric.pageHorizontal,
         ),
-        onSelected: (index) {
-          AppLog.instance.trace(
-            "lib/pages/catalogue_page.dart::_AlbumPageViewState._albumTabs.closure#1",
-          );
-          if (index == _tab) return;
-          setState(() {
-            AppLog.instance.trace(
-              "lib/pages/catalogue_page.dart::_AlbumPageViewState._albumTabs.closure#1.closure#1",
-            );
-            _tab = index;
-          });
-        },
+        onSelected: _selectTab,
       ),
     );
   }
@@ -4093,101 +4372,79 @@ class _AlbumPageViewState extends State<AlbumPageView> {
               ? '剩${_duration(track.duration - progress)}'
               : '已听${_duration(progress)}'
         : '';
+    // v7 `.eprow .m span`：时长在最前，状态在后，例如「25:04 · 播放中」。
     final metadata = <String>[
-      if (listened.isNotEmpty) listened,
+      if (track.duration > 0) _duration(track.duration),
+      if (current) '播放中' else if (listened.isNotEmpty) listened,
       if (date.isNotEmpty) date,
-      if (track.raw['play'] != null) '▷ ${_count(track.raw['play'])}',
       if (downloaded) '已下载',
     ];
     final highlighted =
         current ||
         (track.id == widget.initialTrack?.id && _targetWarning == null);
-    final radius = BorderRadius.circular(AppMetric.radiusRow);
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16),
-      child: Material(
-        color: highlighted ? palette.accentSoft : Colors.transparent,
-        borderRadius: radius,
-        child: InkWell(
-          borderRadius: radius,
-          onLongPress: () {
-            AppLog.instance.trace(
-              "lib/pages/catalogue_page.dart::_AlbumPageViewState._programTile.closure#1",
-            );
-            return setState(() {
-              AppLog.instance.trace(
-                "lib/pages/catalogue_page.dart::_AlbumPageViewState._programTile.closure#1.closure#1",
-              );
-              _selectionMode = true;
-              _select(track, true);
-            });
-          },
-          onTap: _selectionMode
-              ? downloaded
-                    ? null
-                    : () {
-                        AppLog.instance.trace(
-                          "lib/pages/catalogue_page.dart::_AlbumPageViewState._programTile.closure#2",
-                        );
-                        return setState(() {
-                          AppLog.instance.trace(
-                            "lib/pages/catalogue_page.dart::_AlbumPageViewState._programTile.closure#2.closure#1",
-                          );
-                          _select(track, !_selected.containsKey(track.id));
-                        });
-                      }
-              : () {
-                  AppLog.instance.trace(
-                    "lib/pages/catalogue_page.dart::_AlbumPageViewState._programTile.closure#3",
-                  );
-                  _playSafely(track);
-                },
+    final selected = _selected.containsKey(track.id);
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onLongPress: () {
+          AppLog.instance.trace(
+            "lib/pages/catalogue_page.dart::_AlbumPageViewState._programTile.closure#1",
+          );
+          return setState(() {
+            _selectionMode = true;
+            _select(track, true);
+          });
+        },
+        onTap: _selectionMode
+            ? downloaded
+                  ? null
+                  : () => setState(() => _select(track, !selected))
+            : () {
+                AppLog.instance.trace(
+                  "lib/pages/catalogue_page.dart::_AlbumPageViewState._programTile.closure#3",
+                );
+                _playSafely(track);
+              },
+        child: Padding(
+          // v7 `.eprow{padding:10px 14px}`。
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
           child: Row(
             children: [
-              // The single full-row tint allowed by the redesign: the episode
-              // that is playing right now, marked by a 2x16 accent bar.
-              SizedBox(
-                width: 2,
-                height: 16,
-                child: ColoredBox(
-                  color: highlighted ? palette.accent : Colors.transparent,
-                ),
-              ),
-              const SizedBox(width: 8),
-              _selectionMode
-                  ? Checkbox(
-                      value: _selected.containsKey(track.id),
-                      onChanged: downloaded
-                          ? null
-                          : (value) {
-                              AppLog.instance.trace(
-                                "lib/pages/catalogue_page.dart::_AlbumPageViewState._programTile.closure#4",
-                              );
-                              return setState(() {
-                                AppLog.instance.trace(
-                                  "lib/pages/catalogue_page.dart::_AlbumPageViewState._programTile.closure#4.closure#1",
-                                );
-                                _select(track, value == true);
-                              });
-                            },
-                    )
-                  : SizedBox(
-                      width: 32,
-                      child: Text(
-                        '${track.officialPosition ?? '—'}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 11,
-                          height: 1.3,
-                          fontFeatures: const [FontFeature.tabularFigures()],
-                          color: highlighted
-                              ? palette.accent
-                              : palette.textFaint,
-                        ),
-                      ),
+              if (_selectionMode)
+                SizedBox(
+                  width: 22,
+                  height: 22,
+                  child: Checkbox(
+                    value: selected,
+                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    visualDensity: VisualDensity.compact,
+                    side: BorderSide(color: palette.hairlineStrong),
+                    onChanged: downloaded
+                        ? null
+                        : (value) =>
+                              setState(() => _select(track, value == true)),
+                  ),
+                )
+              else
+                // v7 `.eprow .no2{width:22;text-align:right;mono 10.5}`。
+                SizedBox(
+                  width: 22,
+                  child: Text(
+                    '${track.officialPosition ?? '—'}',
+                    maxLines: 1,
+                    textAlign: TextAlign.right,
+                    style: TextStyle(
+                      fontSize: 10.5,
+                      height: 1.3,
+                      fontWeight: highlighted
+                          ? FontWeight.w700
+                          : FontWeight.w400,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                      color: highlighted ? palette.accent : palette.textFaint,
                     ),
-              const SizedBox(width: 8),
+                  ),
+                ),
+              const SizedBox(width: 10),
               Expanded(
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
@@ -4198,40 +4455,50 @@ class _AlbumPageViewState extends State<AlbumPageView> {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        fontSize: 15,
-                        fontWeight: FontWeight.w500,
+                        fontSize: 12.5,
+                        fontWeight: highlighted
+                            ? FontWeight.w600
+                            : FontWeight.w500,
                         height: 1.35,
-                        color: palette.textPrimary,
+                        color: highlighted
+                            ? palette.accent
+                            : downloaded && listened == '已听完'
+                            ? palette.textFaint
+                            : palette.textPrimary,
                       ),
                     ),
                     if (metadata.isNotEmpty)
-                      Text(
-                        metadata.join(' · '),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 11,
-                          height: 1.3,
-                          fontFeatures: const [FontFeature.tabularFigures()],
-                          color: palette.textFaint,
+                      Padding(
+                        padding: const EdgeInsets.only(top: 3),
+                        child: Row(
+                          children: [
+                            if (highlighted) ...[
+                              const _EpisodeWave(),
+                              const SizedBox(width: 5),
+                            ],
+                            Expanded(
+                              child: Text(
+                                metadata.join(' · '),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 10,
+                                  height: 1.3,
+                                  fontFeatures: const [
+                                    FontFeature.tabularFigures(),
+                                  ],
+                                  color: palette.textFaint,
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                       ),
                   ],
                 ),
               ),
               const SizedBox(width: 8),
-              Text(
-                _duration(track.duration),
-                maxLines: 1,
-                textAlign: TextAlign.right,
-                style: TextStyle(
-                  fontSize: 11,
-                  height: 1.3,
-                  fontFeatures: const [FontFeature.tabularFigures()],
-                  color: palette.textFaint,
-                ),
-              ),
-              _menu(track),
+              SizedBox(width: 32, height: 30, child: _menu(track)),
             ],
           ),
         ),
@@ -4247,7 +4514,7 @@ class _AlbumPageViewState extends State<AlbumPageView> {
     final baseTheme = Theme.of(context);
     final palette = AppPalette.of(context);
     Widget item({
-      required IconData icon,
+      required String icon,
       required String label,
       String? trailing,
       bool active = false,
@@ -4258,7 +4525,7 @@ class _AlbumPageViewState extends State<AlbumPageView> {
       );
       return Row(
         children: [
-          Icon(
+          AppIcon(
             icon,
             size: 18,
             color: color ?? (active ? palette.accent : palette.textSecondary),
@@ -4270,8 +4537,8 @@ class _AlbumPageViewState extends State<AlbumPageView> {
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
-                fontSize: 14.5,
-                height: 1.2,
+                fontSize: 13.5,
+                height: 1.3,
                 color: color ?? palette.textPrimary,
               ),
             ),
@@ -4321,9 +4588,7 @@ class _AlbumPageViewState extends State<AlbumPageView> {
             height: 46,
             enabled: identity != null && !_autoBusy,
             child: item(
-              icon: autoOn
-                  ? Icons.download_done_rounded
-                  : Icons.download_for_offline_outlined,
+              icon: 'i-dl',
               label: '自动下载新节目',
               active: autoOn,
               trailing: identity == null ? '需登录' : (autoOn ? '已开启' : null),
@@ -4334,12 +4599,12 @@ class _AlbumPageViewState extends State<AlbumPageView> {
           PopupMenuItem(
             value: 'tags',
             height: 46,
-            child: item(icon: Icons.sell_outlined, label: '专辑标签'),
+            child: item(icon: 'i-star', label: '专辑标签'),
           ),
           PopupMenuItem(
             value: 'settings',
             height: 46,
-            child: item(icon: Icons.tune_rounded, label: '播放设置'),
+            child: item(icon: 'i-settings', label: '播放设置'),
           ),
           PopupMenuDivider(height: 1, color: palette.hairline),
           PopupMenuItem(
@@ -4347,7 +4612,7 @@ class _AlbumPageViewState extends State<AlbumPageView> {
             height: 46,
             enabled: !_busy,
             child: item(
-              icon: Icons.refresh_rounded,
+              icon: 'i-clock',
               label: '刷新专辑',
               color: _busy ? palette.textFaint : null,
             ),
@@ -4363,165 +4628,172 @@ class _AlbumPageViewState extends State<AlbumPageView> {
     );
     final album = _album;
     if (_tab != 0)
-      return Column(
-        children: [
-          _albumTabs(),
-          Expanded(
-            child: _tab == 1
-                ? AlbumReviewsPage(
-                    runtime: widget.runtime,
-                    albumId: widget.albumId,
-                    albumTitle: album?.title ?? '',
-                    accountIdentity: widget.accountIdentity,
-                    onDownload: widget.onDownload,
-                    onPlayAlbum: widget.onPlayAlbum,
-                    embedded: true,
-                  )
-                : AlbumSimilarSection(
-                    key: ValueKey('${widget.albumId}:${_client.cacheIdentity}'),
-                    client: _client,
-                    albumId: widget.albumId,
-                    onOpenAlbum: _openAlbum,
-                    onOpenAnchor: _openAnchor,
-                  ),
-          ),
-        ],
+      return _swipeable(
+        Column(
+          children: [
+            _albumTabs(),
+            Expanded(
+              child: _tab == 1
+                  ? AlbumReviewsPage(
+                      runtime: widget.runtime,
+                      albumId: widget.albumId,
+                      albumTitle: album?.title ?? '',
+                      accountIdentity: widget.accountIdentity,
+                      onDownload: widget.onDownload,
+                      onPlayAlbum: widget.onPlayAlbum,
+                      embedded: true,
+                    )
+                  : AlbumSimilarSection(
+                      key: ValueKey(
+                        '${widget.albumId}:${_client.cacheIdentity}',
+                      ),
+                      client: _client,
+                      albumId: widget.albumId,
+                      onOpenAlbum: _openAlbum,
+                      onOpenAnchor: _openAnchor,
+                    ),
+            ),
+          ],
+        ),
       );
     final identity = widget.runtime.accounts.primaryAccountId;
     final automaticError = identity == null
         ? null
         : widget.runtime.autoDownloads.errorFor(identity, widget.albumId);
-    return AppScrollbar(
-      controller: _albumScroll,
-      child: CustomScrollView(
+    return _swipeable(
+      AppScrollbar(
         controller: _albumScroll,
-        scrollBehavior: ScrollConfiguration.of(context)
-            .copyWith(scrollbars: false),
-        slivers: [
-          SliverToBoxAdapter(
-            child: Column(
-              key: _headerKey,
-              children: [
-                if (!wide && album != null) _albumHero(album, compact: !poster),
-                if (_cachedView)
-                  const Padding(
-                    padding: EdgeInsets.all(8),
-                    child: Text('离线缓存节目'),
-                  ),
-                if (widget.initialTrack case final target?)
-                  ListTile(
-                    title: Text(
-                      '定位：${target.title}',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
+        child: CustomScrollView(
+          controller: _albumScroll,
+          scrollBehavior: ScrollConfiguration.of(context)
+              .copyWith(scrollbars: false),
+          slivers: [
+            SliverToBoxAdapter(
+              child: Column(
+                key: _headerKey,
+                children: [
+                  if (!wide && album != null)
+                    _albumHero(album, compact: !poster),
+                  if (_cachedView)
+                    const Padding(
+                      padding: EdgeInsets.all(8),
+                      child: Text('离线缓存节目'),
                     ),
-                    subtitle: _targetWarning == null
-                        ? null
-                        : Text(_targetWarning!),
-                    trailing: TextButton(
-                      onPressed: _busy
+                  if (widget.initialTrack case final target?)
+                    ListTile(
+                      title: Text(
+                        '定位：${target.title}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      subtitle: _targetWarning == null
                           ? null
-                          : () {
-                              AppLog.instance.trace(
-                                "lib/pages/catalogue_page.dart::_AlbumPageViewState._albumContent.closure#1",
-                              );
-                              _loadPage(1, target: target);
-                            },
-                      child: const Text('重新定位'),
+                          : Text(_targetWarning!),
+                      trailing: TextButton(
+                        onPressed: _busy
+                            ? null
+                            : () {
+                                AppLog.instance.trace(
+                                  "lib/pages/catalogue_page.dart::_AlbumPageViewState._albumContent.closure#1",
+                                );
+                                _loadPage(1, target: target);
+                              },
+                        child: const Text('重新定位'),
+                      ),
                     ),
-                  ),
-                if (_selectionMode) _selectionControls(),
-                if (_rangeStart != null)
-                  Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 16,
-                      vertical: 8,
-                    ),
-                    child: Align(
-                      alignment: Alignment.centerLeft,
-                      child: Text(
-                        '第$_rangeStart–${(_rangeStart! + _pageSize - 1).clamp(1, _catalogueTotal)}集',
-                        style: TextStyle(
-                          color: Theme.of(context).colorScheme.primary,
+                  if (_selectionMode) _selectionControls(),
+                  if (_rangeStart != null)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 8,
+                      ),
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                          '第$_rangeStart–${(_rangeStart! + _pageSize - 1).clamp(1, _catalogueTotal)}集',
+                          style: TextStyle(
+                            color: Theme.of(context).colorScheme.primary,
+                          ),
                         ),
                       ),
                     ),
-                  ),
-                if (automaticError != null)
-                  ListTile(
-                    title: Text(automaticError),
-                    trailing: TextButton(
-                      onPressed: _scanUpdates,
-                      child: const Text('重新检查'),
+                  if (automaticError != null)
+                    ListTile(
+                      title: Text(automaticError),
+                      trailing: TextButton(
+                        onPressed: _scanUpdates,
+                        child: const Text('重新检查'),
+                      ),
                     ),
-                  ),
-                if (_busy) const LinearProgressIndicator(),
-                if (_error != null)
-                  Padding(
-                    padding: const EdgeInsets.all(12),
-                    child: Column(
-                      children: [
-                        Text(
-                          _error!,
-                          style: TextStyle(
-                            color: Theme.of(context).colorScheme.error,
+                  if (_busy) const LinearProgressIndicator(),
+                  if (_error != null)
+                    Padding(
+                      padding: const EdgeInsets.all(12),
+                      child: Column(
+                        children: [
+                          Text(
+                            _error!,
+                            style: TextStyle(
+                              color: Theme.of(context).colorScheme.error,
+                            ),
                           ),
-                        ),
-                        TextButton(
-                          onPressed: _busy
-                              ? null
-                              : () {
-                                  AppLog.instance.trace(
-                                    "lib/pages/catalogue_page.dart::_AlbumPageViewState._albumContent.closure#2",
-                                  );
-                                  _loadPage(_page);
-                                },
-                          child: const Text('重新加载'),
-                        ),
-                      ],
+                          TextButton(
+                            onPressed: _busy
+                                ? null
+                                : () {
+                                    AppLog.instance.trace(
+                                      "lib/pages/catalogue_page.dart::_AlbumPageViewState._albumContent.closure#2",
+                                    );
+                                    _loadPage(_page);
+                                  },
+                            child: const Text('重新加载'),
+                          ),
+                        ],
+                      ),
                     ),
-                  ),
-              ],
-            ),
-          ),
-          SliverPersistentHeader(
-            pinned: true,
-            delegate: _AlbumProgramHeader(
-              extent: 84 + MediaQuery.textScalerOf(context).scale(17) * 1.5,
-              child: Material(
-                color: Theme.of(context).colorScheme.surface,
-                child: Column(children: [_albumTabs(), _orderControl()]),
+                ],
               ),
             ),
-          ),
-          SliverFixedExtentList.builder(
-            itemExtent: _trackExtent,
-            itemCount: _visible.length,
-            itemBuilder: (_, index) {
-              AppLog.instance.trace(
-                "lib/pages/catalogue_page.dart::_AlbumPageViewState._albumContent.closure#3",
-              );
-              return _programTile(_visible[index]);
-            },
-          ),
-          if (!_busy && _visible.isEmpty && album != null)
-            const SliverToBoxAdapter(
-              child: Padding(
-                padding: EdgeInsets.all(32),
-                child: Center(child: Text('暂无节目')),
+            SliverPersistentHeader(
+              pinned: true,
+              delegate: _AlbumProgramHeader(
+                extent: 88, // 40 tab 行 + 上下 10 留白的 28 高操作条
+                child: Material(
+                  color: Theme.of(context).colorScheme.surface,
+                  child: Column(children: [_albumTabs(), _orderControl()]),
+                ),
               ),
             ),
-          if (album != null && _rangeStart == null)
-            SliverToBoxAdapter(
-              child: ContentPaging(
-                page: _page,
-                total: _total,
-                pageSize: _pageSize,
-                busy: _busy,
-                onPage: _loadPage,
-              ),
+            SliverFixedExtentList.builder(
+              itemExtent: _trackExtent,
+              itemCount: _visible.length,
+              itemBuilder: (_, index) {
+                AppLog.instance.trace(
+                  "lib/pages/catalogue_page.dart::_AlbumPageViewState._albumContent.closure#3",
+                );
+                return _programTile(_visible[index]);
+              },
             ),
-        ],
+            if (!_busy && _visible.isEmpty && album != null)
+              const SliverToBoxAdapter(
+                child: Padding(
+                  padding: EdgeInsets.all(32),
+                  child: Center(child: Text('暂无节目')),
+                ),
+              ),
+            if (album != null && _rangeStart == null)
+              SliverToBoxAdapter(
+                child: ContentPaging(
+                  page: _page,
+                  total: _total,
+                  pageSize: _pageSize,
+                  busy: _busy,
+                  onPage: _loadPage,
+                ),
+              ),
+          ],
+        ),
       ),
     );
   }
@@ -4797,51 +5069,17 @@ class CoverImage extends StatelessWidget {
     if (MediaQuery.sizeOf(context).width < 320) return const SizedBox.shrink();
     return Stack(
       children: [
-        ClipRRect(
+        AppCoverImage(
+          uri: uri,
+          localPath: localPath,
+          size: size,
           borderRadius: BorderRadius.circular(AppMetric.radiusCard),
-          child: SizedBox(
-            width: size,
-            height: size,
-            child: ColoredBox(
-              color: Theme.of(context).colorScheme.surfaceContainerHighest,
-              child: localPath != null
-                  ? Image.file(
-                      File(localPath!),
-                      fit: BoxFit.cover,
-                      errorBuilder: (_, error, stack) {
-                        AppLog.instance.trace(
-                          "lib/pages/catalogue_page.dart::CoverImage.build.closure#1",
-                        );
-
-                        _recordCatalogueError(
-                          'Cached cover load failed',
-                          error,
-                          stack ?? StackTrace.current,
-                          recoverable: true,
-                        );
-                        return const Icon(Icons.album_outlined);
-                      },
-                    )
-                  : uri == null
-                  ? const Icon(Icons.album_outlined)
-                  : Image(
-                      image: LoggedNetworkImage(uri.toString()),
-                      fit: BoxFit.cover,
-                      frameBuilder: (_, child, frame, synchronous) {
-                        AppLog.instance.trace(
-                          "lib/pages/catalogue_page.dart::CoverImage.build.closure#2",
-                        );
-                        return frame != null || synchronous
-                            ? child
-                            : const Icon(Icons.album_outlined);
-                      },
-                      errorBuilder: (_, _, _) {
-                        AppLog.instance.trace(
-                          "lib/pages/catalogue_page.dart::CoverImage.build.closure#3",
-                        );
-                        return const Icon(Icons.album_outlined);
-                      },
-                    ),
+          fallback: Align(
+            alignment: Alignment.center,
+            child: Icon(
+              Icons.album_outlined,
+              size: size * .42,
+              color: AppPalette.of(context).textFaint,
             ),
           ),
         ),
@@ -4877,4 +5115,33 @@ String _duration(double seconds) {
 String _safeError(Object error) {
   AppLog.instance.trace("lib/pages/catalogue_page.dart::_safeError");
   return error is XmlyException ? error.message : '请求未完成，请稍后重试';
+}
+
+/// v7 `.wave`：当前集名字下面那 3 根朱砂小竖条（高 9dp）。
+class _EpisodeWave extends StatelessWidget {
+  const _EpisodeWave();
+
+  @override
+  Widget build(BuildContext context) {
+    final color = AppPalette.of(context).accent;
+    return SizedBox(
+      height: 9,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [
+          for (final height in const [5.0, 9.0, 6.5])
+            Container(
+              width: 1.6,
+              height: height,
+              margin: const EdgeInsets.only(right: 1.5),
+              decoration: BoxDecoration(
+                color: color,
+                borderRadius: BorderRadius.circular(1),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
 }

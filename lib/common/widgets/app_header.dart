@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:window_manager/window_manager.dart';
 
 import "../../services/app_log.dart";
@@ -28,6 +29,8 @@ class AppHeader extends StatelessWidget implements PreferredSizeWidget {
     this.allowMaximize = true,
     this.windowControls = true,
     this.closeTooltip = '关闭窗口',
+    this.backgroundColor,
+    this.systemOverlayStyle,
     super.key,
   });
 
@@ -41,6 +44,12 @@ class AppHeader extends StatelessWidget implements PreferredSizeWidget {
   final bool? centerTitle;
   final double toolbarHeight;
   final double? leadingWidth;
+
+  /// 为空时沿用主题顶栏背景；透明色用于与页面背景融合。
+  final Color? backgroundColor;
+
+  /// 透明顶栏时显式指定状态栏图标亮度，避免按透明色误判。
+  final SystemUiOverlayStyle? systemOverlayStyle;
 
   @override
   Size get preferredSize {
@@ -67,6 +76,11 @@ class AppHeader extends StatelessWidget implements PreferredSizeWidget {
         toolbarHeight: toolbarHeight,
         titleSpacing: compact ? 12 : null,
         actionsPadding: compact ? const EdgeInsets.only(right: 2) : null,
+        backgroundColor: backgroundColor,
+        systemOverlayStyle: systemOverlayStyle,
+        elevation: backgroundColor == null ? null : 0,
+        scrolledUnderElevation: backgroundColor == null ? null : 0,
+        surfaceTintColor: backgroundColor == null ? null : Colors.transparent,
       );
     }
     final theme = Theme.of(context);
@@ -78,7 +92,7 @@ class AppHeader extends StatelessWidget implements PreferredSizeWidget {
             ? const BackButton()
             : null);
     return Material(
-      color: colors.surface,
+      color: backgroundColor ?? colors.surface,
       child: SafeArea(
         bottom: false,
         child: SizedBox(

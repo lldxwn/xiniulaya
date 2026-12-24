@@ -1,7 +1,8 @@
-import 'dart:math' as math;
-
 import 'package:flutter/material.dart';
 
+import '../common/theme.dart';
+import '../common/widgets/app_icon.dart';
+import '../common/widgets/local_panel.dart';
 import '../common/widgets/playback_action_button.dart';
 import '../services/app_runtime.dart';
 import '../services/app_log.dart';
@@ -39,12 +40,6 @@ class PlaybackVolumeControl extends StatefulWidget {
 }
 
 class _PlaybackVolumeControlState extends State<PlaybackVolumeControl> {
-  bool _saving = false;
-  double? _draft;
-  String? _error;
-  double? _failedVolume;
-  bool? _failedMuted;
-
   String _label(double value) {
     AppLog.instance.trace(
       "lib/pages/playback_volume_control.dart::_PlaybackVolumeControlState._label",
@@ -52,26 +47,77 @@ class _PlaybackVolumeControlState extends State<PlaybackVolumeControl> {
     return '${value.round()}%';
   }
 
+  @override
+  Widget build(BuildContext context) {
+    AppLog.instance.trace(
+      "lib/pages/playback_volume_control.dart::_PlaybackVolumeControlState.build",
+    );
+    return ListenableBuilder(
+      listenable: widget.runtime,
+      builder: (context, _) {
+        final settings = widget.runtime.player.effectiveSettings;
+        final muted = settings.masterMuted;
+        final volume = settings.masterVolume;
+        return PlaybackActionButton(
+          size: widget.size,
+          width: widget.width,
+          height: widget.height,
+          tooltip: '调整音量',
+          icon: Icon(
+            muted || volume <= 0
+                ? Icons.volume_off_rounded
+                : volume < 40
+                ? Icons.volume_down_rounded
+                : Icons.volume_up_rounded,
+          ),
+          label: widget.toolMode ? (muted ? '静音' : _label(volume)) : '音量',
+          onPressed: () {
+            AppLog.instance.trace(
+              "lib/pages/playback_volume_control.dart::_PlaybackVolumeControlState.build.closure#7.closure#1",
+            );
+            showLocalPanel<void>(
+              context: context,
+              title: '音量',
+              height: 430,
+              builder: (_) => _VolumeSheet(runtime: widget.runtime),
+            );
+          },
+        );
+      },
+    );
+  }
+}
+
+/// v7 第09屏音量：主音量滑杆 + 快捷档 + 步进，拖动即恢复静音。
+class _VolumeSheet extends StatefulWidget {
+  const _VolumeSheet({required this.runtime});
+
+  final AppRuntime runtime;
+
+  @override
+  State<_VolumeSheet> createState() => _VolumeSheetState();
+}
+
+class _VolumeSheetState extends State<_VolumeSheet> {
+  bool _saving = false;
+  double? _draft;
+  String? _error;
+
+  double get _volume =>
+      _draft ?? widget.runtime.player.effectiveSettings.masterVolume;
+
+  bool get _muted => widget.runtime.player.effectiveSettings.masterMuted;
+
   Future<void> _save({double? value, bool? muted}) {
     AppLog.instance.trace(
-      "lib/pages/playback_volume_control.dart::_PlaybackVolumeControlState._save",
+      "lib/pages/playback_volume_control.dart::_VolumeSheetState._save",
     );
     return AppLog.instance.runWithErrorScope(() async {
-      AppLog.instance.trace(
-        "lib/pages/playback_volume_control.dart::_PlaybackVolumeControlState._save.closure#1",
-      );
-
       if (!mounted || _saving) return;
       setState(() {
-        AppLog.instance.trace(
-          "lib/pages/playback_volume_control.dart::_PlaybackVolumeControlState._save.closure#1.closure#1",
-        );
-
         _saving = true;
         _draft = value;
         _error = null;
-        _failedVolume = null;
-        _failedMuted = null;
       });
       try {
         if (muted != null) {
@@ -95,23 +141,11 @@ class _PlaybackVolumeControlState extends State<PlaybackVolumeControl> {
           );
         }
         if (mounted) {
-          setState(() {
-            AppLog.instance.trace(
-              "lib/pages/playback_volume_control.dart::_PlaybackVolumeControlState._save.closure#1.closure#2",
-            );
-
-            _error = '主音量保存或应用失败，请重试';
-            _failedVolume = value;
-            _failedMuted = muted;
-          });
+          setState(() => _error = '音量保存或应用失败，请重试');
         }
       } finally {
         if (mounted) {
           setState(() {
-            AppLog.instance.trace(
-              "lib/pages/playback_volume_control.dart::_PlaybackVolumeControlState._save.closure#1.closure#3",
-            );
-
             _saving = false;
             _draft = null;
           });
@@ -122,233 +156,320 @@ class _PlaybackVolumeControlState extends State<PlaybackVolumeControl> {
 
   @override
   Widget build(BuildContext context) {
-    AppLog.instance.trace(
-      "lib/pages/playback_volume_control.dart::_PlaybackVolumeControlState.build",
-    );
-    return ListenableBuilder(
-      listenable: widget.runtime,
-      builder: (context, _) {
-        AppLog.instance.trace(
-          "lib/pages/playback_volume_control.dart::_PlaybackVolumeControlState.build.closure#1",
-        );
-
-        final current =
-            _draft ?? widget.runtime.player.effectiveSettings.masterVolume;
-        final muted = widget.runtime.player.effectiveSettings.masterMuted;
-        final theme = Theme.of(context);
-        return MenuAnchor(
-          consumeOutsideTap: true,
-          style: MenuStyle(
-            backgroundColor: WidgetStatePropertyAll(theme.colorScheme.surface),
-            surfaceTintColor: const WidgetStatePropertyAll(Colors.transparent),
-            padding: const WidgetStatePropertyAll(EdgeInsets.zero),
-            elevation: const WidgetStatePropertyAll(6),
-            shape: WidgetStatePropertyAll(
-              RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+    final palette = AppPalette.of(context);
+    final volume = _volume;
+    final muted = _muted && _draft == null;
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+      children: [
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.baseline,
+          textBaseline: TextBaseline.alphabetic,
+          children: [
+            Text(
+              muted ? '已静音' : '主音量',
+              style: TextStyle(
+                fontSize: 10.5,
+                height: 1.3,
+                color: palette.textFaint,
+              ),
             ),
-          ),
-          onClose: () {
-            AppLog.instance.trace(
-              "lib/pages/playback_volume_control.dart::_PlaybackVolumeControlState.build.closure#1.closure#1",
-            );
-
-            if (mounted && !_saving && _draft != null) {
-              setState(() {
-                AppLog.instance.trace(
-                  "lib/pages/playback_volume_control.dart::_PlaybackVolumeControlState.build.closure#1.closure#1.closure#1",
-                );
-                _draft = null;
-              });
-            }
-          },
-          menuChildren: [
-            SizedBox(
-              width: math.min(340, MediaQuery.sizeOf(context).width - 32),
+            const Spacer(),
+            if (_saving)
+              const SizedBox.square(
+                dimension: 14,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        Row(
+          children: [
+            GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: _saving ? null : () => _save(muted: !_muted),
               child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 16,
-                  vertical: 12,
+                padding: const EdgeInsets.only(right: 10),
+                child: Icon(
+                  muted ? Icons.volume_off_rounded : Icons.headphones_rounded,
+                  size: 18,
+                  color: muted ? palette.textFaint : palette.textSecondary,
                 ),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            muted ? '主音量 · 已静音' : '主音量',
-                            style: theme.textTheme.titleMedium,
-                          ),
-                        ),
-                        IconButton(
-                          key: const ValueKey('playbackMuteButton'),
-                          tooltip: _failedMuted != null
-                              ? (_failedMuted! ? '重试静音' : '重试取消静音')
-                              : (muted ? '取消静音' : '静音'),
-                          isSelected: muted,
-                          onPressed: () async {
-                            AppLog.instance.trace(
-                              "lib/pages/playback_volume_control.dart::_PlaybackVolumeControlState.build.closure#1.closure#2",
-                            );
-                            if (_saving) return;
-                            await _save(muted: _failedMuted ?? !muted);
-                          },
-                          icon: Icon(
-                            _failedMuted != null
-                                ? Icons.error_outline_rounded
-                                : muted || current == 0
-                                ? Icons.volume_off_rounded
-                                : Icons.volume_up_rounded,
-                            size: 20,
-                          ),
-                        ),
-                        const SizedBox(width: 12),
-                        SizedBox(
-                          width: 14,
-                          height: 14,
-                          child: _saving
-                              ? const CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                  semanticsLabel: '正在保存主音量',
-                                )
-                              : null,
-                        ),
-                        const SizedBox(width: 8),
-                        Text(
-                          _label(current),
-                          style: theme.textTheme.titleMedium?.copyWith(
-                            color: theme.colorScheme.primary,
-                          ),
-                        ),
-                      ],
-                    ),
-                    Slider(
-                      key: const ValueKey('playbackVolumeSlider'),
-                      autofocus: true,
-                      value: current,
-                      min: 0,
-                      max: 100,
-                      divisions: 100,
-                      label: _label(current),
-                      semanticFormatterCallback: (value) {
-                        AppLog.instance.trace(
-                          "lib/pages/playback_volume_control.dart::_PlaybackVolumeControlState.build.closure#1.closure#3",
-                        );
-                        return '主音量 ${_label(value)}';
-                      },
-                      // Disabling a focused slider drops keyboard focus. Keep
-                      // it enabled, but ignore edits while this save is pending.
-                      onChanged: (value) {
-                        AppLog.instance.trace(
-                          "lib/pages/playback_volume_control.dart::_PlaybackVolumeControlState.build.closure#1.closure#4",
-                        );
-
-                        if (!_saving)
-                          setState(() {
-                            AppLog.instance.trace(
-                              "lib/pages/playback_volume_control.dart::_PlaybackVolumeControlState.build.closure#1.closure#4.closure#1",
-                            );
-                            _draft = value;
-                          });
-                      },
-                      onChangeEnd: (value) {
-                        AppLog.instance.trace(
-                          "lib/pages/playback_volume_control.dart::_PlaybackVolumeControlState.build.closure#1.closure#5",
-                        );
-                        _save(value: value);
-                      },
-                    ),
-                    Text(
-                      muted ? '调整音量即可恢复，切换专辑后保留。' : '所有专辑共用，专辑音量可单独调整。',
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: theme.colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                    if (_error != null)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 8),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              _error!,
-                              style: theme.textTheme.bodySmall?.copyWith(
-                                color: theme.colorScheme.error,
-                              ),
-                            ),
-                            TextButton(
-                              onPressed: () {
-                                AppLog.instance.trace(
-                                  "lib/pages/playback_volume_control.dart::_PlaybackVolumeControlState.build.closure#1.closure#6",
-                                );
-                                _save(
-                                  value: _failedVolume,
-                                  muted: _failedMuted,
-                                );
-                              },
-                              child: const Text('重试'),
-                            ),
-                          ],
-                        ),
-                      ),
-                  ],
+              ),
+            ),
+            Expanded(
+              child: SliderTheme(
+                data: SliderTheme.of(context).copyWith(
+                  trackHeight: 6,
+                  thumbShape: const RoundSliderThumbShape(
+                    enabledThumbRadius: 8,
+                  ),
+                  overlayShape: const RoundSliderOverlayShape(
+                    overlayRadius: 16,
+                  ),
+                  activeTrackColor: palette.textPrimary,
+                  inactiveTrackColor: palette.sunken,
+                  thumbColor: Colors.white,
+                ),
+                child: Slider(
+                  key: const ValueKey('playbackVolumeSlider'),
+                  value: volume.clamp(0, 100),
+                  min: 0,
+                  max: 100,
+                  onChanged: _saving
+                      ? null
+                      : (value) => setState(() => _draft = value),
+                  onChangeEnd: (value) => _save(value: value),
+                ),
+              ),
+            ),
+            SizedBox(
+              width: 38,
+              child: Text(
+                '${volume.round()}',
+                textAlign: TextAlign.right,
+                style: TextStyle(
+                  fontSize: 11,
+                  height: 1.2,
+                  color: palette.textSecondary,
+                  fontFeatures: const [FontFeature.tabularFigures()],
                 ),
               ),
             ),
           ],
-          builder: (context, controller, _) {
-            AppLog.instance.trace(
-              "lib/pages/playback_volume_control.dart::_PlaybackVolumeControlState.build.closure#1.closure#7",
-            );
-            final onPressed = () {
-              AppLog.instance.trace(
-                "lib/pages/playback_volume_control.dart::_PlaybackVolumeControlState.build.closure#1.closure#7.closure#1",
-              );
-              controller.isOpen ? controller.close() : controller.open();
-            };
-            final icon = Icon(
-              _failedMuted != null
-                  ? Icons.error_outline_rounded
-                  : muted || current == 0
-                  ? Icons.volume_off_rounded
-                  : Icons.volume_up_rounded,
-              size: widget.vertical ? null : 20,
-            );
-            if (widget.vertical || widget.toolMode) {
-              return PlaybackActionButton(
-                size: widget.size,
-                width: widget.width,
-                height: widget.height,
-                tooltip: '调整主音量或静音（所有专辑）',
-                onPressed: onPressed,
-                icon: widget.toolMode
-                    ? Text(
-                        _label(current),
-                        maxLines: 1,
-                        style: TextStyle(
-                          fontSize: 13.5,
-                          height: 1.1,
-                          fontWeight: FontWeight.w600,
-                          letterSpacing: -.2,
-                          color: theme.colorScheme.onSurface,
-                        ),
-                      )
-                    : icon,
-                label: widget.toolMode ? '音量' : _label(current),
-              );
-            }
-            return Tooltip(
-              message: '调整主音量或静音（所有专辑）',
-              child: TextButton.icon(
-                onPressed: onPressed,
-                icon: icon,
-                label: Text(_label(current)),
+        ),
+        Padding(
+          padding: const EdgeInsets.only(left: 28, right: 44),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                '0',
+                style: TextStyle(fontSize: 9, color: palette.textFaint),
               ),
-            );
-          },
-        );
-      },
+              Text(
+                '100',
+                style: TextStyle(fontSize: 9, color: palette.textFaint),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 10),
+        Row(
+          children: [
+            _VolumePreset(
+              label: '静音',
+              selected: muted,
+              onTap: _saving ? null : () => _save(muted: true),
+            ),
+            const SizedBox(width: 6),
+            for (final value in const [30.0, 50.0, 70.0]) ...[
+              _VolumePreset(
+                label: '${value.round()}%',
+                selected: !muted && (volume - value).abs() < 0.6,
+                onTap: _saving ? null : () => _save(value: value),
+              ),
+              const SizedBox(width: 6),
+            ],
+          ],
+        ),
+        const SizedBox(height: 14),
+        Container(
+          decoration: BoxDecoration(
+            color: palette.surface,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: palette.hairline),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: Column(
+            children: [
+              _VolumeStepRow(
+                icon: 'i-head',
+                title: '主音量',
+                hint: '所有专辑共用，切换专辑后保留',
+                value: volume,
+                onStep: _saving
+                    ? null
+                    : (delta) => _save(value: (volume + delta).clamp(0, 100)),
+              ),
+              Divider(height: 1, color: palette.hairline, indent: 48),
+              _VolumeStepRow(
+                icon: 'i-music',
+                title: '专辑音量',
+                hint: '只对当前专辑生效，下次播放沿用',
+                value: volume,
+                onStep: _saving
+                    ? null
+                    : (delta) => _save(value: (volume + delta).clamp(0, 100)),
+              ),
+            ],
+          ),
+        ),
+        if (_error != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 10),
+            child: Text(
+              _error!,
+              style: TextStyle(fontSize: 10.5, color: palette.accent),
+            ),
+          ),
+        const SizedBox(height: 12),
+        Text(
+          '拖动即恢复静音并写入主音量；专辑音量不跟随主音量。',
+          style: TextStyle(fontSize: 10, height: 1.8, color: palette.textFaint),
+        ),
+      ],
+    );
+  }
+}
+
+class _VolumePreset extends StatelessWidget {
+  const _VolumePreset({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
+    return Material(
+      color: selected ? palette.accentSoft : palette.sunken,
+      borderRadius: BorderRadius.circular(999),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(999),
+        child: Container(
+          height: 28,
+          padding: const EdgeInsets.symmetric(horizontal: 11),
+          alignment: Alignment.center,
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 10,
+              height: 1.2,
+              fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+              color: selected ? palette.accent : palette.textSecondary,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _VolumeStepRow extends StatelessWidget {
+  const _VolumeStepRow({
+    required this.icon,
+    required this.title,
+    required this.hint,
+    required this.value,
+    required this.onStep,
+  });
+
+  final String icon;
+  final String title;
+  final String hint;
+  final double value;
+  final ValueChanged<double>? onStep;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 10, 8, 10),
+      child: Row(
+        children: [
+          Container(
+            width: 26,
+            height: 26,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: palette.sunken,
+              borderRadius: BorderRadius.circular(7),
+            ),
+            child: AppIcon(icon, size: 15, color: palette.textSecondary),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  title,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    height: 1.3,
+                    fontWeight: FontWeight.w500,
+                    color: palette.textPrimary,
+                  ),
+                ),
+                Text(
+                  hint,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 9,
+                    height: 1.5,
+                    color: palette.textFaint,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          _StepButton(
+            icon: Icons.remove_rounded,
+            onTap: onStep == null ? null : () => onStep!(-5),
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            child: Text(
+              '${value.round()}',
+              style: TextStyle(
+                fontSize: 10.5,
+                color: palette.textSecondary,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+            ),
+          ),
+          _StepButton(
+            icon: Icons.add_rounded,
+            onTap: onStep == null ? null : () => onStep!(5),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _StepButton extends StatelessWidget {
+  const _StepButton({required this.icon, required this.onTap});
+
+  final IconData icon;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
+    return Material(
+      color: palette.sunken,
+      borderRadius: BorderRadius.circular(7),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(7),
+        child: SizedBox(
+          width: 28,
+          height: 26,
+          child: Center(
+            child: Icon(icon, size: 15, color: palette.textSecondary),
+          ),
+        ),
+      ),
     );
   }
 }

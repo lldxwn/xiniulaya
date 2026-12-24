@@ -9,6 +9,8 @@ import '../api/xmly_client.dart';
 import '../api/xmly_experience.dart';
 import '../common/theme.dart';
 import '../common/widgets/adaptive_text.dart';
+import '../common/widgets/app_icon.dart';
+import '../common/widgets/app_toast.dart';
 import '../common/widgets/app_top_bar.dart';
 import '../common/widgets/confirmation_dialog.dart';
 import '../common/widgets/cover_playback_backdrop.dart';
@@ -18,7 +20,9 @@ import '../common/widgets/playback_action_button.dart';
 import '../models/xmly_models.dart';
 import '../services/app_log.dart';
 import '../services/app_runtime.dart';
+import '../services/playback_policy.dart';
 import 'anchor_page.dart';
+import 'account_page.dart';
 import 'catalogue_page.dart';
 import 'manuscript_reader.dart';
 import 'playback_mode_control.dart';
@@ -26,7 +30,8 @@ import 'playback_settings_page.dart';
 import 'playback_skip_control.dart';
 import 'playback_speed_control.dart';
 import 'player_queue_panel.dart';
-import 'playback_volume_control.dart';
+import 'playback_download_control.dart';
+import 'player_shortcuts.dart';
 import 'track_comments_panel.dart';
 
 /// Shared element tag between the dock thumbnail and the artwork.
@@ -66,13 +71,16 @@ void _recordPlayerPanelError(
         'catalogue_limit',
         'invalid_page',
       }.contains(error.code);
+  // 播放页内的用户操作（点赞/收藏/书签/播放命令等）失败时，统一改为内联
+  // 提示（页面信息块下方已通过 _error 展示），不再弹全局「运行出错」弹窗，
+  // 避免把「去 GitHub 反馈」的开发向弹窗暴露给普通终端用户。
   log.write(
     recoverable || expected ? AppLogLevel.warning : AppLogLevel.error,
     'player_panel',
     operation,
     error: error,
     stackTrace: stack,
-    promptUser: !recoverable && !expected,
+    promptUser: false,
   );
 }
 
@@ -443,6 +451,35 @@ class _PlayerPanelState extends State<PlayerPanel> {
     }
   }
 
+  bool? _immersiveApplied;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _syncSystemUi();
+  }
+
+  void _syncSystemUi() {
+    final landscape =
+        MediaQuery.orientationOf(context) == Orientation.landscape;
+    final immersive = widget.expanded && landscape;
+    if (_immersiveApplied == immersive) return;
+    _immersiveApplied = immersive;
+    unawaited(_applySystemUi(immersive));
+  }
+
+  /// 横屏播放时进入沉浸模式，隐藏状态栏与系统导航条，让播放页更简洁；
+  /// 退出横屏或离开播放页后恢复系统栏显示。
+  Future<void> _applySystemUi(bool immersive) async {
+    try {
+      await SystemChrome.setEnabledSystemUIMode(
+        immersive ? SystemUiMode.immersiveSticky : SystemUiMode.edgeToEdge,
+      );
+    } catch (_) {
+      // 桌面端或不支持系统栏控制的平台忽略即可。
+    }
+  }
+
   @override
   void didUpdateWidget(covariant PlayerPanel oldWidget) {
     AppLog.instance.trace(
@@ -473,6 +510,7 @@ class _PlayerPanelState extends State<PlayerPanel> {
       unawaited(_refreshManuscript());
       unawaited(_refreshCreator());
     }
+    if (widget.expanded != oldWidget.expanded) _syncSystemUi();
   }
 
   @override
@@ -480,6 +518,8 @@ class _PlayerPanelState extends State<PlayerPanel> {
     AppLog.instance.trace(
       "lib/pages/player_panel.dart::_PlayerPanelState.dispose",
     );
+    // 离开播放页时把提示条一起带走，避免它挂在首页上不消失。
+    AppToast.hide();
 
     _runtime.removeListener(_favoriteContextChanged);
     _runtime.removeListener(_likeContextChanged);
@@ -494,6 +534,10 @@ class _PlayerPanelState extends State<PlayerPanel> {
     _favoriteRequest++;
     _likeRequest++;
     _likeCountRequest++;
+    if (_immersiveApplied == true) {
+      _immersiveApplied = false;
+      unawaited(_applySystemUi(false));
+    }
     _pages.dispose();
     for (final controller in _retiredPages) {
       controller.dispose();
@@ -1219,6 +1263,7 @@ class _PlayerPanelState extends State<PlayerPanel> {
           );
           _likeError = '请先登录后点赞声音';
         });
+        _promptLogin('登录后才能点赞声音');
         return;
       }
       final request = ++_likeRequest, desired = !_liked;
@@ -1253,17 +1298,18 @@ class _PlayerPanelState extends State<PlayerPanel> {
             );
             _liked = desired;
           });
-          ScaffoldMessenger.of(context)
-              .showSnackBar(SnackBar(content: Text(desired ? '已点赞' : '已取消点赞')));
+          _toast(desired ? '已点赞' : '已取消点赞');
         }
       } catch (error, stack) {
         _recordPlayerPanelError('Like change failed', error, stack);
+        final message = error is XmlyException ? error.message : '点赞操作未完成，请重试';
+        _toast(message);
         if (_likeCurrent(client, key, track.id, request)) {
           setState(() {
             AppLog.instance.trace(
               "lib/pages/player_panel.dart::_PlayerPanelState._likeAction.closure#1.closure#5",
             );
-            _likeError = error is XmlyException ? error.message : '点赞操作未完成，请重试';
+            _likeError = message;
           });
         }
       } finally {
@@ -1364,6 +1410,7 @@ class _PlayerPanelState extends State<PlayerPanel> {
           );
           _favoriteError = '请先登录后收藏声音';
         });
+        _promptLogin('登录后才能收藏声音');
         return;
       }
       final favorite = _favorite;
@@ -1801,6 +1848,9 @@ class _PlayerPanelState extends State<PlayerPanel> {
         ),
       ),
     );
+    final dpr = MediaQuery.maybeOf(context)?.devicePixelRatio ?? 2.0;
+    final px = (size * dpr).round().clamp(32, 1024);
+    final dark = Theme.of(context).brightness == Brightness.dark;
     return ExcludeSemantics(
       child: ClipRRect(
         borderRadius: BorderRadius.circular(radius),
@@ -1808,15 +1858,34 @@ class _PlayerPanelState extends State<PlayerPanel> {
           dimension: size,
           child: url == null || url.isEmpty
               ? fallback
-              : Image(
-                  image: LoggedNetworkImage(url),
-                  fit: BoxFit.cover,
-                  errorBuilder: (_, _, _) {
-                    AppLog.instance.trace(
-                      "lib/pages/player_panel.dart::_PlayerPanelState._cover.closure#1",
-                    );
-                    return fallback;
-                  },
+              : Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    Image(
+                      image: ResizeImage(
+                        LoggedNetworkImage(url),
+                        width: px,
+                        height: px,
+                        allowUpscaling: false,
+                      ),
+                      fit: BoxFit.cover,
+                      gaplessPlayback: true,
+                      errorBuilder: (_, _, _) {
+                        AppLog.instance.trace(
+                          "lib/pages/player_panel.dart::_PlayerPanelState._cover.closure#1",
+                        );
+                        return fallback;
+                      },
+                    ),
+                    if (dark)
+                      IgnorePointer(
+                        child: ColoredBox(
+                          color: Colors.black.withValues(
+                            alpha: size >= 120 ? .12 : .09,
+                          ),
+                        ),
+                      ),
+                  ],
                 ),
         ),
       ),
@@ -1831,7 +1900,7 @@ class _PlayerPanelState extends State<PlayerPanel> {
   Widget _heroCover(
     String? url,
     double size, {
-    double radius = AppMetric.radiusHero,
+    double radius = 14,
     bool interactive = false,
   }) {
     AppLog.instance.trace(
@@ -1877,69 +1946,158 @@ class _PlayerPanelState extends State<PlayerPanel> {
     );
   }
 
-  PreferredSizeWidget _topBar(String title) {
+  PreferredSizeWidget _topBar(String title, {bool landscape = false}) {
     AppLog.instance.trace(
       "lib/pages/player_panel.dart::_PlayerPanelState._topBar",
     );
     final palette = AppPalette.of(context);
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    // v7 第08屏：nav = 左 i-down / 中「正在播放」9.5 左对齐 / 右 i-more。
+    // 播放页顶栏透明，与封面背景融合；横屏时压缩高度并隐藏小标题，
+    // 把更多垂直空间留给播放内容。
     return AppTopBar(
-      title: title,
+      title: '正在播放',
+      backgroundColor: Colors.transparent,
+      systemOverlayStyle: dark
+          ? SystemUiOverlayStyle.light
+          : SystemUiOverlayStyle.dark,
+      toolbarHeight: landscape ? 36 : AppMetric.topBarHeight,
       automaticallyImplyLeading: false,
-      centerTitle: true,
-      titleStyle: AppType.pageTitle(palette).copyWith(fontSize: 15),
-      leading: IconButton(
-        tooltip: '收起播放器',
-        onPressed: () {
-          AppLog.instance.trace(
-            "lib/pages/player_panel.dart::_PlayerPanelState._topBar.closure#1",
-          );
-          Navigator.of(context).maybePop();
-        },
-        icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 24),
-      ),
-      actions: [_favoriteTopAction(_runtime.player.current), _moreButton()],
+      centerTitle: false,
+      titleWidget: landscape
+          ? const SizedBox.shrink()
+          : Padding(
+              padding: const EdgeInsets.only(left: 6),
+              child: Text(
+                '正在播放',
+                maxLines: 1,
+                style: TextStyle(
+                  fontSize: 9.5,
+                  height: 1.2,
+                  letterSpacing: .04,
+                  color: palette.textFaint,
+                ),
+              ),
+            ),
+      // 横屏时隐藏左上角收起按钮，让画面更简洁；系统返回键/手势仍可退出。
+      leading: landscape
+          ? null
+          : IconButton(
+              tooltip: '收起播放器',
+              onPressed: () {
+                AppLog.instance.trace(
+                  "lib/pages/player_panel.dart::_PlayerPanelState._topBar.closure#1",
+                );
+                Navigator.of(context).maybePop();
+              },
+              icon: AppIcon('i-down', size: 20, color: palette.textPrimary),
+            ),
+      actions: [_moreButton()],
     );
   }
 
+  /// 顶部右侧收藏心。v7 `.pinfo .l1` 的图形是 34，但命中区必须给到 44：
+  /// 之前只包了一个没有水波的 34dp 图标，边界又贴着标题，用户的感觉就是
+  /// “要点两次才收藏上”。现在整块 44×44 都是命中区，而且每次点击都有反馈。
   Widget _favoriteTopAction(Track? track) {
     AppLog.instance.trace(
       "lib/pages/player_panel.dart::_PlayerPanelState._favoriteTopAction",
     );
     final palette = AppPalette.of(context);
-    final Widget icon = Icon(
-      _favorite == true
-          ? Icons.favorite_rounded
-          : Icons.favorite_border_rounded,
-      size: 22,
-      color: _favorite == true ? palette.accent : palette.textSecondary,
+    final loaded = _favorite;
+    final Widget icon = AppIcon(
+      'i-heart',
+      size: 20,
+      color: loaded == true ? palette.accent : palette.textFaint,
     );
     final unavailable = _favoriteError != null;
-    return SizedBox(
-      width: AppMetric.touchTarget,
-      child: IconButton(
-        key: const ValueKey('playerFavorite'),
-        tooltip: unavailable
-            ? '收藏状态暂不可用，点击查看'
-            : '$_favoriteLabel · 收藏数：${_favoriteCount ?? '未知'}',
-        onPressed: track == null
-            ? null
-            : () {
-                AppLog.instance.trace(
-                  "lib/pages/player_panel.dart::_PlayerPanelState._favoriteTopAction.closure#1",
-                );
-                if (unavailable) {
-                  _showFavoriteIssue();
-                } else {
-                  unawaited(_favoriteAction(track));
-                }
-              },
-        icon: unavailable
-            ? Badge(
-                smallSize: 6,
-                backgroundColor: palette.hairlineStrong,
-                child: icon,
-              )
-            : icon,
+    return Semantics(
+      button: true,
+      label: _favoriteLabel,
+      child: SizedBox(
+        width: 44,
+        height: 44,
+        child: Material(
+          color: Colors.transparent,
+          shape: const CircleBorder(),
+          clipBehavior: Clip.antiAlias,
+          child: InkResponse(
+            key: const ValueKey('playerFavorite'),
+            radius: 22,
+            containedInkWell: true,
+            onTap: track == null
+                ? null
+                : () {
+                    AppLog.instance.trace(
+                      "lib/pages/player_panel.dart::_PlayerPanelState._favoriteTopAction.closure#1",
+                    );
+                    if (_favoriteBusy) {
+                      _toast('收藏处理中，请稍候');
+                      return;
+                    }
+                    if (unavailable) {
+                      _showFavoriteIssue();
+                      return;
+                    }
+                    if (!_runtime.player.currentClient.accountAvailable) {
+                      _promptLogin('登录后才能收藏声音');
+                      return;
+                    }
+                    if (loaded == null) {
+                      _toast('正在读取收藏状态，请稍候');
+                      unawaited(_refreshFavorite());
+                      return;
+                    }
+                    unawaited(_favoriteAction(track));
+                  },
+            child: Center(
+              child: unavailable
+                  ? Badge(
+                      smallSize: 6,
+                      backgroundColor: palette.hairlineStrong,
+                      child: icon,
+                    )
+                  : icon,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _toast(String message, {String? actionLabel, VoidCallback? onAction}) {
+    AppToast.show(
+      context,
+      message,
+      actionLabel: actionLabel,
+      onAction: onAction,
+    );
+  }
+
+  void _promptLogin(String reason) {
+    _toast(reason, actionLabel: '去登录', onAction: _openAccount);
+  }
+
+  void _openAccount() {
+    AppLog.instance.trace(
+      "lib/pages/player_panel.dart::_PlayerPanelState._openAccount",
+    );
+    final runtime = _runtime;
+    _navigator.push(
+      MaterialPageRoute<void>(
+        settings: const RouteSettings(name: 'account'),
+        builder: (_) => Scaffold(
+          appBar: const AppTopBar(title: '账号'),
+          body: SafeArea(
+            child: AccountPage(
+              storage: runtime.storage,
+              accounts: runtime.accounts,
+              onChanged: runtime.changed,
+              updates: runtime,
+              queryQuota: runtime.ledger.queryQuota,
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -2040,37 +2198,52 @@ class _PlayerPanelState extends State<PlayerPanel> {
       width: AppMetric.touchTarget,
       child: PopupMenuButton<String>(
         tooltip: '更多',
-        icon: Icon(
-          Icons.more_horiz_rounded,
-          size: 22,
-          color: palette.textSecondary,
-        ),
+        icon: AppIcon('i-more', size: 20, color: palette.textPrimary),
         onSelected: (value) {
           AppLog.instance.trace(
             "lib/pages/player_panel.dart::_PlayerPanelState._moreButton.closure#1",
           );
-          switch (value) {
-            case 'settings':
-              _settings();
-            case 'segments':
-              _skipSegments();
-            case 'album':
-              if (track != null) _openAlbum(track.albumId);
-            case 'anchor':
-              if (track != null) _openAnchor(track, artist);
+          if (value.startsWith('quick:')) {
+            final name = value.substring('quick:'.length);
+            for (final action in PlayerQuickAction.values) {
+              if (action.name == name) {
+                _runQuickAction(action, track);
+                break;
+              }
+            }
+            return;
+          }
+          if (value == 'editShortcuts') {
+            showPlayerShortcutSettings(_navigator.context, _runtime);
           }
         },
         itemBuilder: (context) {
           AppLog.instance.trace(
             "lib/pages/player_panel.dart::_PlayerPanelState._moreButton.closure#2",
           );
+          // 已经放进播放页快捷栏的功能不再在「更多」里重复出现；
+          // 「编辑快捷按钮」里仍然列出全部功能供勾选。
+          final pinned = playerQuickActions(_runtime).toSet();
           return [
-            _menuItem('settings', Icons.tune_rounded, '播放设置'),
-            _menuItem('segments', Icons.fast_forward_rounded, '片头片尾'),
-            if (track != null && track.albumId.isNotEmpty)
-              _menuItem('album', Icons.album_outlined, '查看专辑'),
-            if (hasTrack && artist.isNotEmpty)
-              _menuItem('anchor', Icons.podcasts_rounded, '查看主播'),
+            for (final action in PlayerQuickAction.values)
+              if (!pinned.contains(action))
+                _menuItem(
+                  'quick:${action.name}',
+                  action.icon,
+                  action.label,
+                  enabled: switch (action) {
+                    PlayerQuickAction.bookmark ||
+                    PlayerQuickAction.like ||
+                    PlayerQuickAction.download ||
+                    PlayerQuickAction.comments => hasTrack,
+                    PlayerQuickAction.album =>
+                      track != null && track.albumId.isNotEmpty,
+                    PlayerQuickAction.anchor =>
+                      track != null && artist.isNotEmpty,
+                    _ => true,
+                  },
+                ),
+            _menuItem('editShortcuts', Icons.tune_rounded, '编辑快捷按钮'),
           ];
         },
       ),
@@ -2122,31 +2295,6 @@ class _PlayerPanelState extends State<PlayerPanel> {
     );
   }
 
-  Widget _infoAction({
-    required String label,
-    required VoidCallback? onPressed,
-  }) {
-    AppLog.instance.trace(
-      "lib/pages/player_panel.dart::_PlayerPanelState._infoAction",
-    );
-    final palette = AppPalette.of(context);
-    return TextButton(
-      onPressed: onPressed,
-      style: TextButton.styleFrom(
-        minimumSize: const Size(AppMetric.touchTarget, AppMetric.touchTarget),
-        padding: const EdgeInsets.symmetric(horizontal: 10),
-        foregroundColor: palette.accent,
-        disabledForegroundColor: palette.textFaint,
-        textStyle: const TextStyle(
-          fontSize: 12,
-          fontWeight: FontWeight.w500,
-          height: 1.2,
-        ),
-      ),
-      child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
-    );
-  }
-
   Widget _infoBlock() {
     AppLog.instance.trace(
       "lib/pages/player_panel.dart::_PlayerPanelState._infoBlock",
@@ -2155,86 +2303,78 @@ class _PlayerPanelState extends State<PlayerPanel> {
     final player = _runtime.player;
     final track = player.current;
     final artist = _trackArtist(track);
-    final rawComments = track?.raw['count_comment'];
-    final commentCount = rawComments is int && rawComments >= 0
-        ? rawComments
-        : null;
-    final queueLength = player.queue.length;
+    final album = track?.album.trim() ?? '';
     final message = _error ?? player.error ?? player.warning;
     final headline = track == null ? '尚未选择声音' : _title;
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Text(
-          headline,
-          maxLines: 2,
-          overflow: TextOverflow.ellipsis,
-          textAlign: TextAlign.center,
-          style: AppType.display(palette),
-        ),
-        if (artist.isNotEmpty)
-          InkWell(
-            key: const ValueKey('playerAnchorLink'),
-            borderRadius: BorderRadius.circular(AppMetric.radiusChip),
-            onTap: track == null
-                ? null
-                : () {
-                    AppLog.instance.trace(
-                      "lib/pages/player_panel.dart::_PlayerPanelState._infoBlock.closure#1",
-                    );
-                    _openAnchor(track, artist);
-                  },
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+    final duration = track == null || track.duration <= 0
+        ? ''
+        : playbackTime(track.duration);
+    final subtitle = [
+      if (artist.isNotEmpty) artist,
+      if (album.isNotEmpty) album,
+      if (duration.isNotEmpty) duration,
+    ].join(' · ');
+    // v7 `.pinfo{padding:0 20px}`。
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 20),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          // v7 `.pinfo .l1`：标题 18/600 左对齐 + 右侧 34×34 心形。
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: Text(
+                  headline,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.w600,
+                    height: 1.35,
+                    letterSpacing: -.18,
+                    color: palette.textPrimary,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              _favoriteTopAction(track),
+            ],
+          ),
+          if (subtitle.isNotEmpty)
+            Padding(
+              // v7 `.pinfo .s{margin-top:5px;font-size:10.5}`。
+              padding: const EdgeInsets.only(top: 5),
               child: Text(
-                artist,
+                subtitle,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                textAlign: TextAlign.center,
-                style: AppType.trackArtist(palette),
+                style: TextStyle(
+                  fontSize: 10.5,
+                  height: 1.4,
+                  color: palette.textFaint,
+                ),
               ),
             ),
-          ),
-        if (message != null)
-          Padding(
-            padding: const EdgeInsets.only(top: 2),
-            child: Text(
-              message,
-              key: const ValueKey('playerMessage'),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              textAlign: TextAlign.center,
-              style: AppType.caption(palette)
-                  .copyWith(color: Theme.of(context).colorScheme.error),
+          if (message != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 2),
+              child: Text(
+                message,
+                key: const ValueKey('playerMessage'),
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 10.5,
+                  height: 1.35,
+                  color: Theme.of(context).colorScheme.error,
+                ),
+              ),
             ),
-          ),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            _infoAction(
-              label: commentCount == null ? '评论' : '评论 · $commentCount',
-              onPressed: track == null
-                  ? null
-                  : () {
-                      AppLog.instance.trace(
-                        "lib/pages/player_panel.dart::_PlayerPanelState._infoBlock.closure#2",
-                      );
-                      _comments();
-                    },
-            ),
-            const SizedBox(width: AppMetric.pageHorizontal),
-            _infoAction(
-              label: queueLength == 0 ? '列表' : '列表 · $queueLength',
-              onPressed: () {
-                AppLog.instance.trace(
-                  "lib/pages/player_panel.dart::_PlayerPanelState._infoBlock.closure#3",
-                );
-                _queue();
-              },
-            ),
-          ],
-        ),
-      ],
+        ],
+      ),
     );
   }
 
@@ -2257,14 +2397,18 @@ class _PlayerPanelState extends State<PlayerPanel> {
       child: SliderTheme(
         data: SliderTheme.of(context).copyWith(
           trackHeight: dock ? 2 : 4,
-          activeTrackColor: palette.accent,
-          inactiveTrackColor: palette.sunken,
-          thumbColor: palette.accent,
+          // v7 第08屏：进度用墨黑，只有“当前播放/波形”用朱砂。
+          activeTrackColor: palette.textPrimary,
+          inactiveTrackColor: palette.hairlineStrong,
+          thumbColor: palette.surface,
           disabledActiveTrackColor: palette.textFaint,
-          disabledInactiveTrackColor: palette.sunken,
-          thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
+          disabledInactiveTrackColor: palette.hairlineStrong,
+          thumbShape: _RingThumbShape(
+            fill: palette.surface,
+            stroke: palette.textPrimary,
+          ),
           overlayShape: RoundSliderOverlayShape(overlayRadius: dock ? 14 : 16),
-          overlayColor: palette.accent.withValues(alpha: .12),
+          overlayColor: palette.textPrimary.withValues(alpha: .10),
           trackShape: const RoundedRectSliderTrackShape(),
           showValueIndicator: ShowValueIndicator.onlyForDiscrete,
         ),
@@ -2335,47 +2479,64 @@ class _PlayerPanelState extends State<PlayerPanel> {
         : slider;
   }
 
-  Widget _progressRow() {
+  Widget _progressRow({bool compact = false}) {
     AppLog.instance.trace(
       "lib/pages/player_panel.dart::_PlayerPanelState._progressRow",
     );
     final palette = AppPalette.of(context);
-    return Row(
-      children: [
-        SizedBox(
-          width: 48,
-          child: Text(
-            playbackTime(_positionValue),
-            maxLines: 1,
-            softWrap: false,
-            style: AppType.caption(palette),
+    // v7 `.seek{padding:0 22px}` + `.seek .tm{margin-top:8px;font-size:9.5}`：
+    // 进度条在上，时间在下方两端，而不是夹在条的两侧。
+    return Padding(
+      padding: EdgeInsets.fromLTRB(22, compact ? 2 : 10, 22, 0),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          SizedBox(height: 24, child: Center(child: _seekSlider())),
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Row(
+              children: [
+                Text(
+                  playbackTime(_positionValue),
+                  maxLines: 1,
+                  softWrap: false,
+                  style: TextStyle(
+                    fontSize: 9.5,
+                    height: 1.2,
+                    color: palette.textFaint,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+                const Spacer(),
+                Text(
+                  // 右侧是剩余时间（倒计时），不是总时长。
+                  '-${playbackTime((_durationValue - _positionValue).clamp(0.0, _durationValue))}',
+                  maxLines: 1,
+                  softWrap: false,
+                  style: TextStyle(
+                    fontSize: 9.5,
+                    height: 1.2,
+                    color: palette.textFaint,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ],
+            ),
           ),
-        ),
-        Expanded(child: _seekSlider()),
-        SizedBox(
-          width: 48,
-          child: Text(
-            playbackTime(_durationValue),
-            maxLines: 1,
-            softWrap: false,
-            textAlign: TextAlign.end,
-            style: AppType.caption(palette),
-          ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 
   Widget _transportButton({
     required String label,
-    required IconData icon,
+    required Widget icon,
     required VoidCallback? onPressed,
-    double size = 40,
+    double size = 48,
   }) {
     AppLog.instance.trace(
       "lib/pages/player_panel.dart::_PlayerPanelState._transportButton",
     );
-    final palette = AppPalette.of(context);
     return Tooltip(
       message: label,
       child: SizedBox.square(
@@ -2384,12 +2545,7 @@ class _PlayerPanelState extends State<PlayerPanel> {
           onPressed: onPressed,
           padding: EdgeInsets.zero,
           constraints: BoxConstraints.tightFor(width: size, height: size),
-          iconSize: 22,
-          style: IconButton.styleFrom(
-            foregroundColor: palette.textPrimary,
-            disabledForegroundColor: palette.textFaint,
-          ),
-          icon: Icon(icon, semanticLabel: label),
+          icon: icon,
         ),
       ),
     );
@@ -2425,10 +2581,11 @@ class _PlayerPanelState extends State<PlayerPanel> {
         enabled: onPressed != null,
         label: label,
         child: SizedBox.square(
-          dimension: 64,
+          dimension: 58,
           child: Material(
             key: const ValueKey('playerPlayPause'),
-            color: onPressed == null ? palette.sunken : palette.accent,
+            // v7 `.k5 .play`：58dp 墨黑圆盘，白图标，非朱砂。
+            color: onPressed == null ? palette.sunken : palette.textPrimary,
             shape: const CircleBorder(),
             clipBehavior: Clip.antiAlias,
             child: InkWell(
@@ -2443,11 +2600,9 @@ class _PlayerPanelState extends State<PlayerPanel> {
                           color: foreground,
                         ),
                       )
-                    : Icon(
-                        canPause
-                            ? Icons.pause_rounded
-                            : Icons.play_arrow_rounded,
-                        size: 32,
+                    : AppIcon(
+                        canPause ? 'i-pause' : 'i-play',
+                        size: 24,
                         color: foreground,
                       ),
               ),
@@ -2458,73 +2613,89 @@ class _PlayerPanelState extends State<PlayerPanel> {
     );
   }
 
-  Widget _transportRow(Track? track) {
+  Widget _transportRow(Track? track, {bool compact = false}) {
     AppLog.instance.trace(
       "lib/pages/player_panel.dart::_PlayerPanelState._transportRow",
     );
     final player = _runtime.player;
     final blocked = _busy || _cancelling;
+    final palette = AppPalette.of(context);
     final back = player.effectiveSettings.seekBackwardSeconds;
     final forward = player.effectiveSettings.seekForwardSeconds;
     return SizedBox(
-      height: 80,
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-        children: [
-          _transportButton(
-            label: '上一集',
-            icon: Icons.skip_previous_rounded,
-            onPressed: track == null || blocked
-                ? null
-                : () {
-                    AppLog.instance.trace(
-                      "lib/pages/player_panel.dart::_PlayerPanelState._transportRow.closure#1",
-                    );
-                    unawaited(_act(player.previous));
-                  },
-            size: 56,
-          ),
-          _skipButton(
-            label: '快退 $back 秒',
-            icon: Icons.replay_rounded,
-            seconds: back,
-            onPressed: track == null || blocked
-                ? null
-                : () {
-                    AppLog.instance.trace(
-                      "lib/pages/player_panel.dart::_PlayerPanelState._transportRow.closure#2",
-                    );
-                    unawaited(_act(player.seekBackward));
-                  },
-          ),
-          _transportPrimary(track),
-          _skipButton(
-            label: '快进 $forward 秒',
-            icon: Icons.forward_rounded,
-            seconds: forward,
-            onPressed: track == null || blocked
-                ? null
-                : () {
-                    AppLog.instance.trace(
-                      "lib/pages/player_panel.dart::_PlayerPanelState._transportRow.closure#3",
-                    );
-                    unawaited(_act(player.seekForward));
-                  },
-          ),
-          _transportButton(
-            label: '下一集',
-            icon: Icons.skip_next_rounded,
-            onPressed: track == null || blocked
-                ? null
-                : () {
-                    AppLog.instance.trace(
-                      "lib/pages/player_panel.dart::_PlayerPanelState._transportRow.closure#4",
-                    );
-                    unawaited(_act(player.next));
-                  },
-            size: 56,
-          ),
-        ],
+      height: compact ? 62 : 72,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 18),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            _transportButton(
+              label: '上一集',
+              icon: AppIcon(
+                'i-prev',
+                size: 24,
+                color: (track == null || blocked)
+                    ? palette.textFaint
+                    : palette.textPrimary,
+              ),
+              onPressed: track == null || blocked
+                  ? null
+                  : () {
+                      AppLog.instance.trace(
+                        "lib/pages/player_panel.dart::_PlayerPanelState._transportRow.closure#1",
+                      );
+                      unawaited(_act(player.previous));
+                    },
+              size: 48,
+            ),
+            _skipButton(
+              label: '快退 $back 秒',
+              iconName: 'i-replay',
+              seconds: back,
+              onPressed: track == null || blocked
+                  ? null
+                  : () {
+                      AppLog.instance.trace(
+                        "lib/pages/player_panel.dart::_PlayerPanelState._transportRow.closure#2",
+                      );
+                      unawaited(_act(player.seekBackward));
+                    },
+            ),
+            _transportPrimary(track),
+            _skipButton(
+              label: '快进 $forward 秒',
+              iconName: 'i-forward',
+              seconds: forward,
+              onPressed: track == null || blocked
+                  ? null
+                  : () {
+                      AppLog.instance.trace(
+                        "lib/pages/player_panel.dart::_PlayerPanelState._transportRow.closure#3",
+                      );
+                      unawaited(_act(player.seekForward));
+                    },
+            ),
+            _transportButton(
+              label: '下一集',
+              icon: AppIcon(
+                'i-next',
+                size: 24,
+                color: (track == null || blocked)
+                    ? palette.textFaint
+                    : palette.textPrimary,
+              ),
+              onPressed: track == null || blocked
+                  ? null
+                  : () {
+                      AppLog.instance.trace(
+                        "lib/pages/player_panel.dart::_PlayerPanelState._transportRow.closure#4",
+                      );
+                      unawaited(_act(player.next));
+                    },
+              size: 56,
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -2532,7 +2703,7 @@ class _PlayerPanelState extends State<PlayerPanel> {
   /// 56dp skip key with the second count set inside the circular arrow.
   Widget _skipButton({
     required String label,
-    required IconData icon,
+    required String iconName,
     required int seconds,
     required VoidCallback? onPressed,
   }) {
@@ -2541,35 +2712,44 @@ class _PlayerPanelState extends State<PlayerPanel> {
     );
     final palette = AppPalette.of(context);
     final color = onPressed == null ? palette.textFaint : palette.textPrimary;
-    return Tooltip(
-      message: label,
-      child: Semantics(
-        button: true,
-        enabled: onPressed != null,
-        label: label,
+    // v7 `.k5 .k .n`：数字 7px/700，压在圆弧正中。
+    // 系统字号被放大时（Android 字体大小 1.3×/1.5×）这个 7px 会跟着放大，
+    // 直接把圆弧撑破——格内数字锁定在 1 倍，保证永远落在圈里。
+    final digits = MediaQuery.withClampedTextScaling(
+      maxScaleFactor: 1,
+      minScaleFactor: 1,
+      child: Text(
+        '$seconds',
+        style: TextStyle(
+          fontSize: 7,
+          height: 1,
+          fontWeight: FontWeight.w700,
+          letterSpacing: -.1,
+          color: color,
+          fontFeatures: const [FontFeature.tabularFigures()],
+        ),
+      ),
+    );
+    return Semantics(
+      button: true,
+      enabled: onPressed != null,
+      label: label,
+      child: Tooltip(
+        message: label,
         child: SizedBox.square(
           dimension: 56,
-          child: InkResponse(
-            radius: 28,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
             onTap: onPressed,
             child: Stack(
               alignment: Alignment.center,
               children: [
-                Icon(icon, size: 30, color: color),
-                Padding(
-                  padding: const EdgeInsets.only(top: 1),
-                  child: Text(
-                    '$seconds',
-                    style: TextStyle(
-                      fontSize: 8,
-                      height: 1,
-                      fontWeight: FontWeight.w700,
-                      letterSpacing: -.3,
-                      color: color,
-                      fontFeatures: const [FontFeature.tabularFigures()],
-                    ),
-                  ),
+                _SeekGlyph(
+                  forward: iconName == 'i-forward',
+                  color: color,
+                  size: 28,
                 ),
+                Padding(padding: const EdgeInsets.only(top: 1), child: digits),
               ],
             ),
           ),
@@ -2582,276 +2762,518 @@ class _PlayerPanelState extends State<PlayerPanel> {
     AppLog.instance.trace(
       "lib/pages/player_panel.dart::_PlayerPanelState._sleepLabel",
     );
-    final policy = _runtime.player.policy;
-    final sleep = policy.sleepRequest;
+    final player = _runtime.player;
+    final sleep = player.policy.sleepRequest;
     if (sleep == null) return '定时';
-    final remaining = policy.remainingDuration;
-    if (policy.sleepWaitingForEnd || remaining == null) {
-      return sleep.action.name == 'exit' ? '播完退出' : '播完暂停';
+    final remaining = player.sleepRemaining;
+    if (remaining != null) {
+      return playbackTime(remaining.inSeconds.toDouble());
     }
-    return playbackTime(remaining.inSeconds.toDouble());
+    return sleep.mode == SleepMode.endOfTrack ? '按集' : '定时';
   }
 
-  Widget _toolPanel(Track? track) {
+  Widget _toolPanel(Track? track, {bool compact = false}) {
     AppLog.instance.trace(
       "lib/pages/player_panel.dart::_PlayerPanelState._toolPanel",
     );
+    // 已选的快捷按钮始终全部展示（包括暂时没有文稿的声音，点击时再提示），
+    // 避免用户刚添加的按钮回到播放页却“消失”。
+    final shortcuts = playerQuickActions(_runtime);
+    if (shortcuts.isEmpty) return const SizedBox.shrink();
+
+    // 1-4 项排一行；5-8 项排两行，两行数量尽量均衡（3+2、3+3、4+3、4+4），
+    // 每行居中，单个按钮宽度固定，不随数量拉伸。
+    final firstRowCount = shortcuts.length <= 4
+        ? shortcuts.length
+        : (shortcuts.length + 1) ~/ 2;
+    final rows = <List<PlayerQuickAction>>[
+      shortcuts.sublist(0, firstRowCount),
+      if (firstRowCount < shortcuts.length) shortcuts.sublist(firstRowCount),
+    ];
+    final twoRows = rows.length > 1;
+    final cellHeight = compact
+        ? (twoRows ? 48.0 : 52.0)
+        : (twoRows ? 56.0 : 64.0);
+    return Padding(
+      padding: EdgeInsets.fromLTRB(12, compact ? 2 : 4, 12, 0),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final cellWidth = math.min(88.0, (constraints.maxWidth - 8) / 4);
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (var r = 0; r < rows.length; r++) ...[
+                if (r > 0) SizedBox(height: compact ? 0 : 2),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    for (final action in rows[r])
+                      SizedBox(
+                        width: cellWidth,
+                        height: cellHeight,
+                        child: KeyedSubtree(
+                          key: ValueKey('quickAction:${action.name}'),
+                          child: _quickActionButton(action, track, cellHeight),
+                        ),
+                      ),
+                  ],
+                ),
+              ],
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _quickActionButton(
+    PlayerQuickAction action,
+    Track? track,
+    double height,
+  ) {
+    final palette = AppPalette.of(context);
     final player = _runtime.player;
     final sleep = player.policy.sleepRequest;
     final blocked = _busy || _cancelling;
-    Widget cell(Widget child) {
-      AppLog.instance.trace(
-        "lib/pages/player_panel.dart::_PlayerPanelState._toolPanel.cell",
-      );
-      return Expanded(
-        child: SizedBox(height: 72, child: Center(child: child)),
-      );
-    }
+    final sleepLabel = _sleepLabel();
 
-    // The grid keeps a fixed 72dp rhythm; labels stop growing at 1.3× so a
-    // 2.0× system font never clips inside a cell.
-    final grid = MediaQuery.withClampedTextScaling(
-      maxScaleFactor: 1.3,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Row(
-            children: [
-              cell(
-                PlaybackSpeedControl(
-                  key: ValueKey(('speed', track?.id)),
-                  runtime: _runtime,
-                  albumId: track?.albumId.isNotEmpty == true
-                      ? track!.albumId
-                      : null,
-                  size: 72,
-                  width: 76,
-                  height: 72,
-                  toolMode: true,
-                ),
-              ),
-              cell(
-                PlaybackActionButton(
-                  width: 76,
-                  height: 72,
-                  tooltip: sleep == null ? '睡眠定时' : '睡眠定时 · ${_sleepLabel()}',
-                  icon: Icon(
-                    sleep == null ? Icons.timer_outlined : Icons.timer,
-                  ),
-                  label: '定时',
-                  active: sleep != null,
-                  onPressed: () {
-                    AppLog.instance.trace(
-                      "lib/pages/player_panel.dart::_PlayerPanelState._toolPanel.closure#1",
-                    );
-                    showSleepTimerDialog(context, _runtime);
-                  },
-                ),
-              ),
-              cell(
-                PlaybackVolumeControl(
-                  runtime: _runtime,
-                  size: 72,
-                  width: 76,
-                  height: 72,
-                  toolMode: true,
-                ),
-              ),
-              cell(
-                PlaybackModeButton(
-                  runtime: _runtime,
-                  size: 64,
-                  showLabel: true,
-                ),
-              ),
-            ],
+    switch (action) {
+      case PlayerQuickAction.speed:
+        return PlaybackSpeedControl(
+          key: ValueKey(('speed', track?.id)),
+          runtime: _runtime,
+          albumId: track?.albumId.isNotEmpty == true ? track!.albumId : null,
+          size: height,
+          width: double.infinity,
+          height: height,
+          toolMode: true,
+        );
+      case PlayerQuickAction.sleep:
+        return PlaybackActionButton(
+          width: double.infinity,
+          height: height,
+          tooltip: sleep == null ? '定时关闭' : '定时关闭 · $sleepLabel',
+          icon: AppIcon(
+            'i-clock',
+            size: 20,
+            color: sleep != null ? palette.accent : palette.textSecondary,
           ),
-          Row(
-            children: [
-              cell(
-                PlaybackActionButton(
-                  width: 76,
-                  height: 72,
-                  tooltip: '添加书签',
-                  icon: const Icon(Icons.bookmark_add_outlined),
-                  label: '书签',
-                  onPressed: track == null || blocked
-                      ? null
-                      : () {
-                          AppLog.instance.trace(
-                            "lib/pages/player_panel.dart::_PlayerPanelState._toolPanel.closure#2",
-                          );
-                          unawaited(_bookmark(track));
-                        },
-                ),
-              ),
-              cell(
-                PlaybackActionButton(
-                  width: 76,
-                  height: 72,
-                  tooltip:
-                      _likeError ?? _likeCountError ?? (_liked ? '取消点赞' : '点赞'),
-                  icon: Icon(
-                    _likeError != null || _likeCountError != null
-                        ? Icons.thumb_up_alt_outlined
-                        : _liked
-                        ? Icons.thumb_up_rounded
-                        : Icons.thumb_up_outlined,
-                  ),
-                  label: _liked ? '已赞' : '点赞',
-                  active: _liked,
-                  onPressed: track == null || _likeBusy || _likeCountLoading
-                      ? null
-                      : () {
-                          AppLog.instance.trace(
-                            "lib/pages/player_panel.dart::_PlayerPanelState._toolPanel.closure#3",
-                          );
-                          unawaited(_likeAction(track));
-                        },
-                ),
-              ),
-              cell(
-                PlaybackActionButton(
-                  width: 76,
-                  height: 72,
-                  tooltip: '播放列表',
-                  icon: const Icon(Icons.queue_music_rounded),
-                  label: '列表',
-                  onPressed: () {
-                    AppLog.instance.trace(
-                      "lib/pages/player_panel.dart::_PlayerPanelState._toolPanel.closure#4",
-                    );
-                    _queue();
-                  },
-                ),
-              ),
-              cell(
-                _hasManuscript && _paneCount == 1
-                    ? PlaybackActionButton(
-                        width: 76,
-                        height: 72,
-                        tooltip: '文稿',
-                        icon: const Icon(Icons.article_outlined),
-                        label: '文稿',
-                        active: _selectedPage == 1,
-                        onPressed: () {
-                          AppLog.instance.trace(
-                            "lib/pages/player_panel.dart::_PlayerPanelState._toolPanel.closure#5",
-                          );
-                          _selectPage(_selectedPage == 1 ? 0 : 1);
-                        },
-                      )
-                    : PlaybackActionButton(
-                        width: 76,
-                        height: 72,
-                        tooltip: '播放设置',
-                        icon: const Icon(Icons.tune_rounded),
-                        label: '设置',
-                        onPressed: () {
-                          AppLog.instance.trace(
-                            "lib/pages/player_panel.dart::_PlayerPanelState._toolPanel.closure#6",
-                          );
-                          _settings();
-                        },
-                      ),
-              ),
-            ],
+          label: sleepLabel,
+          active: sleep != null,
+          onPressed: () {
+            AppLog.instance.trace(
+              "lib/pages/player_panel.dart::_PlayerPanelState._quickActionButton.sleep",
+            );
+            showSleepTimerDialog(context, _runtime);
+          },
+        );
+      case PlayerQuickAction.download:
+        return PlaybackDownloadControl(
+          runtime: _runtime,
+          track: track,
+          size: height,
+          width: double.infinity,
+          height: height,
+        );
+      case PlayerQuickAction.mode:
+        return PlaybackModeButton(
+          runtime: _runtime,
+          size: height,
+          width: double.infinity,
+          height: height,
+          showLabel: true,
+        );
+      case PlayerQuickAction.bookmark:
+        return PlaybackActionButton(
+          width: double.infinity,
+          height: height,
+          tooltip: '添加书签',
+          icon: AppIcon('i-bookmark', size: 20, color: palette.textSecondary),
+          label: '书签',
+          onPressed: () {
+            if (track == null) {
+              _toast('还没有选择声音');
+              return;
+            }
+            if (blocked) {
+              _toast('正在处理上一步操作，请稍候');
+              return;
+            }
+            AppLog.instance.trace(
+              "lib/pages/player_panel.dart::_PlayerPanelState._quickActionButton.bookmark",
+            );
+            unawaited(_bookmark(track));
+          },
+        );
+      case PlayerQuickAction.like:
+        return PlaybackActionButton(
+          width: double.infinity,
+          height: height,
+          tooltip:
+              _likeError ??
+              _likeCountError ??
+              (_likeCountLoading
+                  ? '正在读取点赞数'
+                  : _liked
+                  ? '取消点赞'
+                  : '点赞'),
+          icon: AppIcon(
+            'i-star',
+            size: 20,
+            color: _liked ? palette.accent : palette.textSecondary,
           ),
-        ],
-      ),
-    );
-    return grid;
+          label: _liked ? '已赞' : '点赞',
+          active: _liked,
+          onPressed: () {
+            if (track == null) {
+              _toast('还没有选择声音');
+              return;
+            }
+            if (_likeBusy) {
+              _toast('点赞处理中，请稍候');
+              return;
+            }
+            AppLog.instance.trace(
+              "lib/pages/player_panel.dart::_PlayerPanelState._quickActionButton.like",
+            );
+            unawaited(_likeAction(track));
+          },
+        );
+      case PlayerQuickAction.queue:
+        return PlaybackActionButton(
+          width: double.infinity,
+          height: height,
+          tooltip: '播放列表',
+          icon: AppIcon('i-list', size: 20, color: palette.textSecondary),
+          label: '列表',
+          onPressed: () {
+            AppLog.instance.trace(
+              "lib/pages/player_panel.dart::_PlayerPanelState._quickActionButton.queue",
+            );
+            _queue();
+          },
+        );
+      case PlayerQuickAction.manuscript:
+        return PlaybackActionButton(
+          width: double.infinity,
+          height: height,
+          tooltip: '文稿',
+          icon: AppIcon(
+            'i-article',
+            size: 20,
+            color: _selectedPage == 1 ? palette.accent : palette.textSecondary,
+          ),
+          label: '文稿',
+          active: _selectedPage == 1,
+          onPressed: () {
+            AppLog.instance.trace(
+              "lib/pages/player_panel.dart::_PlayerPanelState._quickActionButton.manuscript",
+            );
+            if (!_hasManuscript) {
+              _toast('当前声音暂无文稿');
+              return;
+            }
+            _selectPage(_selectedPage == 1 ? 0 : 1);
+          },
+        );
+      case PlayerQuickAction.comments:
+        return PlaybackActionButton(
+          width: double.infinity,
+          height: height,
+          tooltip: '评论',
+          icon: AppIcon('i-comment', size: 20, color: palette.textSecondary),
+          label: action.shortLabel,
+          onPressed: () {
+            if (track == null) {
+              _toast('还没有选择声音');
+              return;
+            }
+            AppLog.instance.trace(
+              "lib/pages/player_panel.dart::_PlayerPanelState._quickActionButton.comments",
+            );
+            _comments();
+          },
+        );
+      case PlayerQuickAction.segments:
+        return PlaybackActionButton(
+          width: double.infinity,
+          height: height,
+          tooltip: '片头片尾',
+          icon: AppIcon('i-forward', size: 20, color: palette.textSecondary),
+          label: action.shortLabel,
+          onPressed: () {
+            AppLog.instance.trace(
+              "lib/pages/player_panel.dart::_PlayerPanelState._quickActionButton.segments",
+            );
+            _skipSegments();
+          },
+        );
+      case PlayerQuickAction.settings:
+        return PlaybackActionButton(
+          width: double.infinity,
+          height: height,
+          tooltip: '播放设置',
+          icon: AppIcon('i-settings', size: 20, color: palette.textSecondary),
+          label: action.shortLabel,
+          onPressed: () {
+            AppLog.instance.trace(
+              "lib/pages/player_panel.dart::_PlayerPanelState._quickActionButton.settings",
+            );
+            _settings();
+          },
+        );
+      case PlayerQuickAction.album:
+        return PlaybackActionButton(
+          width: double.infinity,
+          height: height,
+          tooltip: '查看专辑',
+          icon: AppIcon('i-archive', size: 20, color: palette.textSecondary),
+          label: action.shortLabel,
+          onPressed: () {
+            if (track == null) {
+              _toast('还没有选择声音');
+              return;
+            }
+            if (track.albumId.isEmpty) {
+              _toast('当前声音没有所属专辑');
+              return;
+            }
+            AppLog.instance.trace(
+              "lib/pages/player_panel.dart::_PlayerPanelState._quickActionButton.album",
+            );
+            _openAlbum(track.albumId);
+          },
+        );
+      case PlayerQuickAction.anchor:
+        return PlaybackActionButton(
+          width: double.infinity,
+          height: height,
+          tooltip: '查看主播',
+          icon: AppIcon('i-user', size: 20, color: palette.textSecondary),
+          label: action.shortLabel,
+          onPressed: () {
+            if (track == null) {
+              _toast('还没有选择声音');
+              return;
+            }
+            final artist = _trackArtist(track);
+            if (artist.isEmpty) {
+              _toast('当前声音没有主播信息');
+              return;
+            }
+            AppLog.instance.trace(
+              "lib/pages/player_panel.dart::_PlayerPanelState._quickActionButton.anchor",
+            );
+            _openAnchor(track, artist);
+          },
+        );
+    }
   }
 
-  /// The now-playing page: artwork absorbs the slack, controls sit at the
-  /// bottom so no strip of empty surface appears under the card.
+  void _runQuickAction(PlayerQuickAction action, Track? track) {
+    switch (action) {
+      case PlayerQuickAction.speed:
+        showPlaybackSpeedPanel(
+          _navigator.context,
+          _runtime,
+          albumId: track?.albumId.isNotEmpty == true ? track!.albumId : null,
+        );
+      case PlayerQuickAction.sleep:
+        showSleepTimerDialog(_navigator.context, _runtime);
+      case PlayerQuickAction.download:
+        if (track != null) {
+          showPlaybackDownloadOptions(_navigator.context, _runtime, track);
+        }
+      case PlayerQuickAction.mode:
+        showPlaybackModeSheet(_navigator.context, _runtime);
+      case PlayerQuickAction.bookmark:
+        if (track != null) unawaited(_bookmark(track));
+      case PlayerQuickAction.like:
+        if (track != null) unawaited(_likeAction(track));
+      case PlayerQuickAction.queue:
+        _queue();
+      case PlayerQuickAction.manuscript:
+        if (!_hasManuscript) {
+          _toast('当前声音暂无文稿');
+        } else {
+          _selectPage(_selectedPage == 1 ? 0 : 1);
+        }
+      case PlayerQuickAction.comments:
+        if (track == null) {
+          _toast('还没有选择声音');
+        } else {
+          _comments();
+        }
+      case PlayerQuickAction.segments:
+        _skipSegments();
+      case PlayerQuickAction.settings:
+        _settings();
+      case PlayerQuickAction.album:
+        if (track == null) {
+          _toast('还没有选择声音');
+        } else if (track.albumId.isEmpty) {
+          _toast('当前声音没有所属专辑');
+        } else {
+          _openAlbum(track.albumId);
+        }
+      case PlayerQuickAction.anchor:
+        if (track == null) {
+          _toast('还没有选择声音');
+        } else if (_trackArtist(track).isEmpty) {
+          _toast('当前声音没有主播信息');
+        } else {
+          _openAnchor(track, _trackArtist(track));
+        }
+    }
+  }
+
+  /// v7 第08屏：nav 52 + 封面（flex、左右 42）+ 信息块 + 进度 + 五键 + 八格。
+  ///
+  /// 横屏（手机横屏、平板横屏单栏）改为左封面、右信息与操作的左右布局；
+  /// 平板竖屏限制封面最大尺寸与内容宽度并整体居中。
   Widget _nowPlayingPage() {
     AppLog.instance.trace(
       "lib/pages/player_panel.dart::_PlayerPanelState._nowPlayingPage",
     );
     final track = _runtime.player.current;
-    final coverUrl = track?.coverUrl?.toString();
-    final content = <Widget>[
-      _infoBlock(),
-      const SizedBox(height: 4),
-      _progressRow(),
-      _transportRow(track),
-      _toolPanel(track),
-    ];
+    final coverUrl = track?.displayCoverUrl?.toString();
+    final shortcutCount = playerQuickActions(_runtime).length;
+    final hasTools = shortcutCount > 0;
+    final shortcutRows = shortcutCount <= 4 ? 1 : 2;
     return LayoutBuilder(
       builder: (context, constraints) {
         AppLog.instance.trace(
           "lib/pages/player_panel.dart::_PlayerPanelState._nowPlayingPage.closure#1",
         );
-        // Info (124) + gap (4) + progress (48) + transport (80) + tools (144),
-        // plus the 12dp floor above the gesture bar. The two text-driven strips
-        // grow with the system scale, so the artwork yields space first.
-        final textScale = MediaQuery.textScalerOf(context).scale(12) / 12;
-        final fixed = 412.0 + 24 * textScale;
-        final room = constraints.maxHeight - fixed;
-        if (room < 140) {
-          return SingleChildScrollView(
-            key: const PageStorageKey('playerPlayback'),
-            padding: const EdgeInsets.fromLTRB(
-              AppMetric.pageHorizontal,
-              12,
-              AppMetric.pageHorizontal,
-              12,
+        final width = constraints.maxWidth;
+        final height = constraints.maxHeight;
+        if (width >= 600 && width > height * 1.15) {
+          return _landscapeNowPlaying(
+            track: track,
+            coverUrl: coverUrl,
+            width: width,
+            height: height,
+            hasTools: hasTools,
+          );
+        }
+        final compact = height < 480;
+        // 底部固定内容：信息块、进度、五键、快捷栏（单行 68、双行 118）与底部留白。
+        final toolsHeight = !hasTools
+            ? 0.0
+            : shortcutRows == 1
+            ? 68.0
+            : 4.0 + 56.0 * 2 + 2.0;
+        final chrome = 68.0 + 52.0 + 72.0 + toolsHeight + 12.0 + 24.0;
+        // 封面按可用宽高一起约束：横向只留 24dp，纵向不再把剩余空间全部
+        // 堆成上下大块空白；大屏上限制最大尺寸，避免封面铺满整屏。
+        final side = math.max(
+          120.0,
+          math.min(
+            math.min(width - 40, 420.0),
+            compact ? width - 84 : math.max(120.0, height - chrome - 16),
+          ),
+        );
+        final page = Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 20),
+              child: Center(
+                child: _heroCover(coverUrl, side, interactive: true),
+              ),
             ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (room > 40)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 12),
-                    child: _heroCover(
-                      coverUrl,
-                      math.max(
-                        96,
-                        math.min(
-                          math.min(constraints.maxWidth * .72, 340),
-                          room - 24,
-                        ),
-                      ),
-                      interactive: true,
-                    ),
-                  ),
-                ...content,
-              ],
+            const SizedBox(height: 20),
+            _infoBlock(),
+            _progressRow(),
+            _transportRow(track),
+            if (hasTools) _toolPanel(track),
+          ],
+        );
+        // 手机竖屏时整体靠上：封面顶部只留与封面下方相近的间距，
+        // 避免封面下方紧贴标题、上方却空出一大块；平板等大屏竖屏保持居中。
+        if (width < 600) {
+          return SafeArea(
+            top: false,
+            child: SingleChildScrollView(
+              key: const PageStorageKey('playerPlayback'),
+              physics: const ClampingScrollPhysics(),
+              padding: const EdgeInsets.fromLTRB(0, 4, 0, 24),
+              child: Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 520),
+                  child: SizedBox(width: double.infinity, child: page),
+                ),
+              ),
             ),
           );
         }
-        return Padding(
-          padding: const EdgeInsets.fromLTRB(
-            AppMetric.pageHorizontal,
-            0,
-            AppMetric.pageHorizontal,
-            12,
-          ),
-          child: Column(
-            children: [
-              Expanded(
-                child: LayoutBuilder(
-                  builder: (context, artwork) {
-                    AppLog.instance.trace(
-                      "lib/pages/player_panel.dart::_PlayerPanelState._nowPlayingPage.closure#1.closure#1",
-                    );
-                    final ceiling = math.min(constraints.maxWidth * .72, 340.0);
-                    final side = math.max(
-                      0.0,
-                      math.min(ceiling, artwork.maxHeight - 48),
-                    );
-                    return Center(
-                      child: _heroCover(coverUrl, side, interactive: true),
-                    );
-                  },
-                ),
+        return SafeArea(
+          top: false,
+          child: Center(
+            child: SingleChildScrollView(
+              key: const PageStorageKey('playerPlayback'),
+              physics: const ClampingScrollPhysics(),
+              padding: const EdgeInsets.symmetric(vertical: 12),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 520),
+                child: SizedBox(width: double.infinity, child: page),
               ),
-              ...content,
-            ],
+            ),
           ),
         );
       },
+    );
+  }
+
+  /// 横屏播放页：左侧封面，右侧专辑信息、进度、播放键与快捷操作。
+  Widget _landscapeNowPlaying({
+    required Track? track,
+    required String? coverUrl,
+    required double width,
+    required double height,
+    required bool hasTools,
+  }) {
+    final horizontal = width >= 1000 ? 36.0 : 24.0;
+    final gap = width >= 1000 ? 44.0 : 28.0;
+    // 左侧封面同时受可用高度和宽度约束；上下各留约 44dp，避免内容顶到
+    // 右上角的「更多」悬浮按钮，同时让整块内容在屏幕内垂直居中。
+    final side = math.max(
+      120.0,
+      math.min(math.min(height - 88, width * 0.34), 420.0),
+    );
+    // 用 minHeight 让整块内容在可用高度内严格垂直居中（此前贴在顶部，
+    // 造成上方留白大、下方内容紧贴底部），内容过高时仍可滚动兜底。
+    return SingleChildScrollView(
+      key: const PageStorageKey('playerPlayback'),
+      physics: const ClampingScrollPhysics(),
+      padding: EdgeInsets.symmetric(horizontal: horizontal),
+      child: ConstrainedBox(
+        constraints: BoxConstraints(minHeight: math.max(0, height)),
+        child: Align(
+          alignment: Alignment.center,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 1120),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                _heroCover(coverUrl, side, radius: 16, interactive: true),
+                SizedBox(width: gap),
+                Expanded(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      _infoBlock(),
+                      _progressRow(compact: true),
+                      _transportRow(track, compact: true),
+                      if (hasTools) _toolPanel(track, compact: true),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 
@@ -2866,12 +3288,16 @@ class _PlayerPanelState extends State<PlayerPanel> {
         AppLog.instance.trace(
           "lib/pages/player_panel.dart::_PlayerPanelState._paneArea.closure#1",
         );
+        final landscape = constraints.maxWidth > constraints.maxHeight * 1.15;
         final minPaneWidth = math.max(
           460.0,
           MediaQuery.textScalerOf(context).scale(340),
         );
+        // 横屏时播放页采用左封面右信息的左右布局，不再并排文稿栏。
         _configurePanes(
-          (constraints.maxWidth / minPaneWidth).floor().clamp(1, 2),
+          landscape
+              ? 1
+              : (constraints.maxWidth / minPaneWidth).floor().clamp(1, 2),
         );
         _ensureSelectedPage();
         final order = _pageOrder;
@@ -2934,7 +3360,7 @@ class _PlayerPanelState extends State<PlayerPanel> {
     final player = _runtime.player;
     final track = player.current;
     final title = _title;
-    final coverUrl = track?.coverUrl?.toString();
+    final coverUrl = track?.displayCoverUrl?.toString();
     final message = _error ?? player.error ?? player.warning;
     final position = _positionValue;
     final max = _durationValue;
@@ -3077,12 +3503,6 @@ class _PlayerPanelState extends State<PlayerPanel> {
                             ? track!.albumId
                             : null,
                       ),
-                    if (availableWidth >= 960)
-                      PlaybackVolumeControl(
-                        runtime: _runtime,
-                        vertical: true,
-                        size: 48,
-                      ),
                     if (availableWidth >= 1080)
                       PlaybackModeButton(runtime: _runtime),
                     if (availableWidth >= 1200)
@@ -3096,7 +3516,7 @@ class _PlayerPanelState extends State<PlayerPanel> {
                         tooltip: '播放列表',
                         label: '列表',
                         onPressed: _queue,
-                        icon: const Icon(Icons.queue_music_rounded),
+                        icon: const Icon(Icons.list_rounded),
                       ),
                   ],
                 ),
@@ -3277,12 +3697,24 @@ class _PlayerPanelState extends State<PlayerPanel> {
         );
         if (!widget.expanded) return _dock();
         final track = _runtime.player.current;
+        final landscape =
+            MediaQuery.orientationOf(context) == Orientation.landscape;
+        final topInset = MediaQuery.paddingOf(context).top;
+        final topBarHeight = landscape ? 36.0 : AppMetric.topBarHeight;
         return _withKeyboard(
           Scaffold(
-            appBar: _topBar(_albumTitle),
+            extendBodyBehindAppBar: true,
+            appBar: _topBar(_albumTitle, landscape: landscape),
             body: CoverPlaybackBackdrop(
-              coverUrl: track?.coverUrl?.toString(),
-              child: SafeArea(top: false, child: _paneArea()),
+              coverUrl: track?.displayCoverUrl?.toString(),
+              // 横屏时顶栏只是右上角的悬浮「更多」按钮，不再占用垂直空间，
+              // 让封面与右侧信息区在整屏高度内居中，上下留白一致。
+              child: Padding(
+                padding: EdgeInsets.only(
+                  top: landscape ? 0 : topInset + topBarHeight,
+                ),
+                child: SafeArea(top: false, child: _paneArea()),
+              ),
             ),
           ),
         );
@@ -3444,4 +3876,135 @@ class _PlayerExpandTargetState extends State<_PlayerExpandTarget> {
       },
     );
   }
+}
+
+/// v7 第08屏进度游标：11dp 白底 + 2dp 墨边圆点。
+class _RingThumbShape extends SliderComponentShape {
+  const _RingThumbShape({required this.fill, required this.stroke});
+
+  final Color fill;
+  final Color stroke;
+  static const double radius = 5.5;
+  static const double border = 2;
+
+  @override
+  Size getPreferredSize(bool isEnabled, bool isDiscrete) =>
+      Size.fromRadius(radius);
+
+  @override
+  void paint(
+    PaintingContext context,
+    Offset center, {
+    required Animation<double> activationAnimation,
+    required Animation<double> enableAnimation,
+    required bool isDiscrete,
+    required TextPainter labelPainter,
+    required RenderBox parentBox,
+    required SliderThemeData sliderTheme,
+    required TextDirection textDirection,
+    required double value,
+    required double textScaleFactor,
+    required Size sizeWithOverflow,
+  }) {
+    final canvas = context.canvas;
+    canvas.drawCircle(center, radius, Paint()..color = fill);
+    canvas.drawCircle(
+      center,
+      radius - border / 2,
+      Paint()
+        ..color = stroke
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = border,
+    );
+  }
+}
+
+/// 五键中间那两枚「绕圈箭头」。
+///
+/// 设计稿的 symbol 是一段开口圆弧 + 一段 L 形折线，折线整条落在圆弧外侧、
+/// 只有一角贴着弧线，28dp 渲染出来就是「一边贴线、一边往外长」，还会顶到
+/// 圈里的数字。这里不再用那个 symbol，改成几何绘制：
+///
+/// * 等半径圆弧，开口朝正上方、左右各 33°，两枚互为镜像（画完直接水平翻转，
+///   所以左右绝对对称，不存在一边长一边短）；
+/// * 箭头是实心三角，顶点落在弧线上、方向沿切线，长度只比线宽多一点，
+///   绝不会越进内圈；
+/// * 内圈净空 = 半径 - 线宽，始终包住 7dp 的数字。
+class _SeekGlyph extends StatelessWidget {
+  const _SeekGlyph({
+    required this.forward,
+    required this.color,
+    this.size = 28,
+  });
+
+  final bool forward;
+  final Color color;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    AppLog.instance.trace("lib/pages/player_panel.dart::_SeekGlyph.build");
+    return CustomPaint(
+      size: Size.square(size),
+      painter: _SeekGlyphPainter(forward: forward, color: color),
+    );
+  }
+}
+
+class _SeekGlyphPainter extends CustomPainter {
+  _SeekGlyphPainter({required this.forward, required this.color});
+
+  final bool forward;
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = size.center(Offset.zero);
+    final stroke = size.width * 0.052; // 28 → 1.46
+    final radius = size.width * 0.395; // 28 → 11.06
+    final rect = Rect.fromCircle(center: center, radius: radius);
+
+    final strokePaint = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = stroke
+      ..strokeCap = StrokeCap.round;
+
+    const gap = 66 * math.pi / 180;
+    final start = -math.pi / 2 + gap / 2;
+    final sweep = 2 * math.pi - gap;
+
+    canvas.save();
+    if (!forward) {
+      // 镜像绘制：快退就是快进的左右翻转，保证两枚完全对称。
+      canvas.translate(size.width, 0);
+      canvas.scale(-1, 1);
+    }
+
+    canvas.drawArc(rect, start, sweep, false, strokePaint);
+
+    // 箭头贴在弧的末端（顺时针走完一圈的位置），方向沿切线向前。
+    final endAngle = start + sweep;
+    final dir = endAngle + math.pi / 2;
+    final tip =
+        center + Offset(math.cos(endAngle), math.sin(endAngle)) * radius;
+    final unit = Offset(math.cos(dir), math.sin(dir));
+    final normal = Offset(-unit.dy, unit.dx);
+    final length = size.width * 0.135;
+    final halfWidth = size.width * 0.075;
+    final point = tip + unit * (length * 0.62);
+    final back = tip - unit * (length * 0.38);
+    final path = Path()
+      ..moveTo(point.dx, point.dy)
+      ..lineTo(back.dx + normal.dx * halfWidth, back.dy + normal.dy * halfWidth)
+      ..lineTo(back.dx - normal.dx * halfWidth, back.dy - normal.dy * halfWidth)
+      ..close();
+    canvas.drawPath(path, Paint()..color = color);
+
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(covariant _SeekGlyphPainter oldDelegate) =>
+      oldDelegate.forward != forward || oldDelegate.color != color;
 }

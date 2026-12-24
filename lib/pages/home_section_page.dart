@@ -58,9 +58,12 @@ class _HomeSectionPageState extends State<HomeSectionPage> {
                     Expanded(
                       child: Text(
                         '全部专辑',
-                        style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                          color: Theme.of(context).colorScheme.onSurfaceVariant,
-                        ),
+                        style: Theme.of(context).textTheme.labelMedium
+                            ?.copyWith(
+                              color: Theme.of(context)
+                                  .colorScheme
+                                  .onSurfaceVariant,
+                            ),
                       ),
                     ),
                     const SizedBox(width: 12),
@@ -75,11 +78,17 @@ class _HomeSectionPageState extends State<HomeSectionPage> {
               ),
             ),
             SliverPadding(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
-              sliver: HomeAlbumSection(
-                section: section,
-                showHeading: false,
-                onOpenAlbum: widget.onOpenAlbum,
+              padding: const EdgeInsets.only(bottom: 24),
+              sliver: SliverList.builder(
+                itemCount: section.albums.length,
+                itemBuilder: (context, index) {
+                  final album = section.albums[index];
+                  return HomeAlbumRow(
+                    album: album,
+                    stats: section.stats[album.id],
+                    onTap: () => widget.onOpenAlbum(album),
+                  );
+                },
               ),
             ),
           ],

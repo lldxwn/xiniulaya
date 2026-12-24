@@ -142,6 +142,16 @@ class AccountService {
     return client;
   }
 
+  /// 已加载账号的完整设备号，仅供账号页展示与复制；凭据缺失时返回 null。
+  String? deviceIdFor(String identity) {
+    AppLog.instance.trace(
+      "lib/services/account_service.dart::AccountService.deviceIdFor",
+    );
+    final client = _settlementClients[identity] ?? _clients[identity];
+    final deviceId = client?.credentials?.deviceId;
+    return deviceId == null || deviceId.isEmpty ? null : deviceId;
+  }
+
   /// New task admission shares the transaction mutex. Keep the callback short:
   /// return its admitted task, not the entire transfer/playback lifetime.
   Future<T> runWithAccount<T>(

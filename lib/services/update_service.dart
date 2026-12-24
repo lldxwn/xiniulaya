@@ -18,6 +18,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:pub_semver/pub_semver.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../common/widgets/app_toast.dart';
 import '../storage/app_storage.dart';
 import 'android_platform.dart';
 import 'app_log.dart';
@@ -1000,7 +1001,8 @@ class UpdateService extends ChangeNotifier {
     AppLog.instance.trace(
       'lib/services/update_service.dart::UpdateService._toast',
     );
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+    // 全局轻提示在页面跳转时自动收起，且固定 2.6 秒消失，不会残留到上一页。
+    AppToast.show(context, text);
   }
 
   void _recordFailure(String message, Object failure, StackTrace stack) {

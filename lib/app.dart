@@ -13,6 +13,7 @@ import 'package:sentry_flutter/sentry_flutter.dart';
 import 'package:window_manager/window_manager.dart';
 
 import 'common/theme.dart';
+import 'common/widgets/app_toast.dart';
 import 'common/widgets/scroll_behavior.dart';
 import 'common/widgets/app_shutdown_overlay.dart';
 import 'common/widgets/log_upload_prompt_host.dart';
@@ -22,6 +23,7 @@ import 'pages/player_panel.dart';
 import 'pages/mini_player_page.dart';
 import 'pages/window_close_preferences.dart';
 import 'services/app_runtime.dart';
+import 'services/android_platform.dart';
 import 'services/app_log.dart';
 import 'services/desktop_playback_window.dart';
 import 'services/desktop_tray.dart';
@@ -39,7 +41,8 @@ class MyApp extends StatefulWidget {
   }
 }
 
-class _MyAppState extends State<MyApp> with WindowListener {
+class _MyAppState extends State<MyApp>
+    with WindowListener, WidgetsBindingObserver {
   late final _appearance = AppAppearance(widget.runtime.storage);
   final _navigator = GlobalKey<NavigatorState>();
   final _messenger = GlobalKey<ScaffoldMessengerState>();
@@ -47,6 +50,7 @@ class _MyAppState extends State<MyApp> with WindowListener {
   final _playerRoutes = _PlayerRouteObserver();
   final _promptRoutes = LogUploadPromptObserver();
   final _sentryRoutes = SentryNavigatorObserver();
+  final _toastRoutes = _ToastRouteObserver();
   final _windowActions = Lock();
   final _playbackWindow = DesktopPlaybackWindow();
   late final _tray = DesktopTray(
@@ -87,6 +91,7 @@ class _MyAppState extends State<MyApp> with WindowListener {
     AppLog.instance.trace("lib/app.dart::_MyAppState.initState");
 
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     widget.runtime.confirmDownload = (batch) async {
       AppLog.instance.trace("lib/app.dart::_MyAppState.initState.closure#1");
 
@@ -375,10 +380,41 @@ class _MyAppState extends State<MyApp> with WindowListener {
           );
           if (confirmed != true && !widget.runtime.scheduledExit) return;
         }
-        if (await widget.runtime.close()) {
+        bool closed;
+        try {
+          // 结算、关音频、写盘任何一步卡住，都不能把用户永久留在「正在退出…」
+          // 这一页：等 4 秒就当作已退出，直接交给系统回收进程；close 本身
+          // 仍在后台继续跑，进程被回收前能写完多少算多少。
+          closed = await widget.runtime.close().timeout(
+            const Duration(seconds: 8),
+            onTimeout: () {
+              AppLog.instance.write(
+                AppLogLevel.warning,
+                'lifecycle',
+                '关闭超时，强制退出',
+              );
+              return true;
+            },
+          );
+        } catch (error, stack) {
+          AppLog.instance.write(
+            AppLogLevel.warning,
+            'lifecycle',
+            '关闭失败，强制退出',
+            error: error,
+            stackTrace: stack,
+            promptUser: false,
+          );
+          closed = true;
+        }
+        if (closed) {
           if (Platform.isWindows) _tray.dispose();
           AppLog.instance.write(AppLogLevel.info, 'lifecycle', '应用退出');
-          await AppLog.instance.close();
+          // 日志刷盘同样不能无限等。
+          await AppLog.instance.close().timeout(
+            const Duration(seconds: 2),
+            onTimeout: () {},
+          );
           if (Platform.isAndroid) {
             await SystemNavigator.pop();
           } else {
@@ -610,9 +646,17 @@ class _MyAppState extends State<MyApp> with WindowListener {
   }
 
   @override
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(widget.runtime.downloadVerifier.onAppResumed());
+    }
+  }
+
   void dispose() {
     AppLog.instance.trace("lib/app.dart::_MyAppState.dispose");
 
+    WidgetsBinding.instance.removeObserver(this);
     if (Platform.isWindows || Platform.isMacOS || Platform.isLinux) {
       windowManager.removeListener(this);
     }
@@ -650,13 +694,29 @@ class _MyAppState extends State<MyApp> with WindowListener {
     );
   }
 
+  Widget? _cachedDockPlayer;
+  bool? _cachedDockPlayerAndroid;
+
+  Widget _playerWidget(bool android) {
+    if (_cachedDockPlayer != null && _cachedDockPlayerAndroid == android) {
+      return _cachedDockPlayer!;
+    }
+    _cachedDockPlayerAndroid = android;
+    _cachedDockPlayer = PlayerPanel(
+      key: _playerReturnTarget,
+      runtime: widget.runtime,
+      navigatorKey: _navigator,
+      onExpand: android ? _expandPlayer : null,
+    );
+    return _cachedDockPlayer!;
+  }
+
   Widget _buildPlayerLayout(BuildContext context, Widget navigator) {
     AppLog.instance.trace('lib/app.dart::_MyAppState._buildPlayerLayout');
     final android = Theme.of(context).platform == TargetPlatform.android;
     final route = android ? _playerRoutes.playerTransition : null;
-    final blocked = _playerRoutes.hasPopup ||
-        _playerRoutes.playerExpanded ||
-        route != null;
+    final blocked =
+        _playerRoutes.hasPopup || _playerRoutes.playerExpanded || route != null;
     final player = SafeArea(
       top: false,
       child: ExcludeFocus(
@@ -665,12 +725,7 @@ class _MyAppState extends State<MyApp> with WindowListener {
           excluding: blocked,
           child: AbsorbPointer(
             absorbing: blocked,
-            child: PlayerPanel(
-              key: _playerReturnTarget,
-              runtime: widget.runtime,
-              navigatorKey: _navigator,
-              onExpand: android ? _expandPlayer : null,
-            ),
+            child: _playerWidget(android),
           ),
         ),
       ),
@@ -692,20 +747,37 @@ class _MyAppState extends State<MyApp> with WindowListener {
         // Keep the Navigator under the same layout node for every Android
         // route. Only ordinary child pages own this global return target;
         // Shell launches continue to use their separate Dock target.
-        final showChildPlayer = _miniRoute == null && _playerRoutes.hasChildPage;
-        final expanded = route != null || _playerRoutes.playerExpanded;
+        // 弹出菜单、选集等弹层不应隐藏底部播放条，只有全屏播放页才隐藏。
+        final showChildPlayer =
+            _miniRoute == null &&
+            _playerRoutes.hasChildPage &&
+            !_playerRoutes.topPageHidesPlayer;
+        // 返回动画期间保持 Navigator 尺寸不变：如果按动画进度逐帧缩小
+        // 页面高度，底下的详情页会在每一帧重新布局，选集/下载栏和封面
+        // 跟着抖动。等返回动画完全结束、底部播放条重新接管后再一次性让出
+        // 播放条高度，过渡更干净。
+        final reserve = route == null
+            ? (_playerRoutes.playerExpanded ? 0.0 : 1.0)
+            : 0.0;
+        // 展开播放页或弹出面板时，底部播放条仍参与布局以便返回动画测量
+        // 目标位置，但必须让出触摸：否则这条不可见的播放条会盖在页面底部
+        // （以及底部弹层的按钮上）吞掉点击。
+        final interactive = !blocked;
         return CustomMultiChildLayout(
-          delegate: _PlayerLayoutDelegate(expanded: expanded),
+          delegate: _PlayerLayoutDelegate(reserve: reserve),
           children: [
             LayoutId(id: 'navigator', child: navigator),
             if (showChildPlayer)
               LayoutId(
                 id: 'player',
-                child: Opacity(
-                  opacity: route == null
-                      ? (_playerRoutes.playerExpanded ? 0 : 1)
-                      : (1 - route.expansion / 0.2).clamp(0.0, 1.0),
-                  child: player,
+                child: IgnorePointer(
+                  ignoring: !interactive,
+                  child: Opacity(
+                    opacity: route == null
+                        ? (_playerRoutes.playerExpanded ? 0 : 1)
+                        : (1 - route.expansion / 0.2).clamp(0.0, 1.0),
+                    child: player,
+                  ),
                 ),
               ),
           ],
@@ -726,7 +798,12 @@ class _MyAppState extends State<MyApp> with WindowListener {
           title: '喜牛拉雅',
           navigatorKey: _navigator,
           scaffoldMessengerKey: _messenger,
-          navigatorObservers: [_playerRoutes, _promptRoutes, _sentryRoutes],
+          navigatorObservers: [
+            _playerRoutes,
+            _promptRoutes,
+            _sentryRoutes,
+            _toastRoutes,
+          ],
           initialRoute: '/',
           debugShowCheckedModeBanner: false,
           theme: getThemeData(
@@ -809,7 +886,15 @@ class _MyAppState extends State<MyApp> with WindowListener {
                 "lib/app.dart::_MyAppState.build.closure#1.closure#2",
               );
 
-              if (!didPop && Platform.isAndroid) unawaited(onCloseRequested());
+              if (didPop || !Platform.isAndroid) return;
+              // 返回键先逐级回退路由；只有真正回到首页根路由时才最小化到后台，
+              // 不再走关闭流程（不显示「正在退出…」也不杀进程）。
+              final navigator = _navigator.currentState;
+              if (navigator != null && navigator.canPop()) {
+                unawaited(navigator.maybePop());
+                return;
+              }
+              unawaited(AndroidPlatform.moveTaskToBack());
             },
             child: ShellPage(
               appearance: _appearance,
@@ -841,11 +926,12 @@ class _MyAppState extends State<MyApp> with WindowListener {
 // Lay out the real bar first so the route can measure its current bounds even
 // during rotation/font changes. The navigator stays full-size until pop ends.
 class _PlayerLayoutDelegate extends MultiChildLayoutDelegate {
-  _PlayerLayoutDelegate({required this.expanded}) {
+  _PlayerLayoutDelegate({required this.reserve}) {
     AppLog.instance.trace('lib/app.dart::_PlayerLayoutDelegate.new');
   }
 
-  final bool expanded;
+  /// 0 = 页面占满全屏（播放页展开），1 = 页面底部完整让出播放条高度。
+  final double reserve;
 
   @override
   void performLayout(Size size) {
@@ -865,7 +951,7 @@ class _PlayerLayoutDelegate extends MultiChildLayoutDelegate {
     layoutChild(
       'navigator',
       BoxConstraints.tight(
-        Size(size.width, expanded ? size.height : size.height - barHeight),
+        Size(size.width, size.height - barHeight * reserve.clamp(0.0, 1.0)),
       ),
     );
     positionChild('navigator', Offset.zero);
@@ -874,7 +960,7 @@ class _PlayerLayoutDelegate extends MultiChildLayoutDelegate {
   @override
   bool shouldRelayout(_PlayerLayoutDelegate oldDelegate) {
     AppLog.instance.trace('lib/app.dart::_PlayerLayoutDelegate.shouldRelayout');
-    return expanded != oldDelegate.expanded;
+    return reserve != oldDelegate.reserve;
   }
 }
 
@@ -910,10 +996,20 @@ class _PlayerRouteObserver extends NavigatorObserver with ChangeNotifier {
     return ordinaryPages > 1;
   }
 
+  /// Settings is a full-screen secondary page and must not share its bottom
+  /// edge with the global playback bar.
+  bool get topPageHidesPlayer {
+    for (final route in _routes.reversed) {
+      if (route is PageRoute) {
+        final name = route.settings.name ?? '';
+        return name == '/settings' || name.startsWith('/settings/');
+      }
+    }
+    return false;
+  }
+
   bool get hasPopup {
-    AppLog.instance.trace(
-      'lib/app.dart::_PlayerRouteObserver.hasPopup.get',
-    );
+    AppLog.instance.trace('lib/app.dart::_PlayerRouteObserver.hasPopup.get');
     return _routes.any((route) {
       AppLog.instance.trace(
         'lib/app.dart::_PlayerRouteObserver.hasPopup.get.closure#1',
@@ -1008,5 +1104,28 @@ class _PlayerRouteObserver extends NavigatorObserver with ChangeNotifier {
 
     _disposed = true;
     super.dispose();
+  }
+}
+
+/// 任何一次页面跳转都把浮层提示收掉：用户离开当前页就不该再看到上一页的提示。
+class _ToastRouteObserver extends NavigatorObserver {
+  @override
+  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    AppToast.hide();
+  }
+
+  @override
+  void didPop(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    AppToast.hide();
+  }
+
+  @override
+  void didReplace({Route<dynamic>? newRoute, Route<dynamic>? oldRoute}) {
+    AppToast.hide();
+  }
+
+  @override
+  void didRemove(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    AppToast.hide();
   }
 }

@@ -231,12 +231,12 @@ class AppPalette extends ThemeExtension<AppPalette> {
     hairline: Color(0xFFEDEEF1),
     hairlineStrong: Color(0xFFDCDFE4),
     accent: Color(0xFFC0453A),
-    accentSoft: Color(0xFFFBEEEB),
+    accentSoft: Color(0xFFFBF0EE),
     onAccent: Color(0xFFFFFFFF),
-    glassTop: Color(0xE0FFFFFF),
-    glassBottom: Color(0xB8FFFFFF),
-    glassEdge: Color(0xF2FFFFFF),
-    scrim: Color(0x66000000),
+    glassTop: Color(0x8FFFFFFF), // v7 .dock 56%
+    glassBottom: Color(0x4DFFFFFF), // v7 .dock 30%
+    glassEdge: Color(0xF2FFFFFF), // v7 inset 0 1px 0 rgba(255,255,255,.95)
+    scrim: Color(0x4714161A), // v7: rgba(20,22,26,.28) 墨色遮罩，不用纯黑
   );
 
   /// Page background.
@@ -380,8 +380,11 @@ abstract final class AppMetric {
   /// Row with a 48dp cover.
   static const double rowHeightCover = 72;
 
-  /// Minimum touch target.
-  static const double touchTarget = 48;
+  /// Minimum touch target (v7 R4: ≥ 44dp; icon buttons are 38 visual / 44 hit).
+  static const double touchTarget = 44;
+
+  /// Icon button visual box (v7 `.iconbtn` 38×38, radius 11).
+  static const double iconButton = 38;
 
   /// Underlined tab row.
   static const double tabRowHeight = 40;
@@ -395,8 +398,8 @@ abstract final class AppMetric {
   /// Button height.
   static const double buttonHeight = 40;
 
-  /// Page top bar.
-  static const double topBarHeight = 44;
+  /// Page top bar (v7 `.nav` 52dp).
+  static const double topBarHeight = 52;
 
   /// Row cover edge.
   static const double coverSize = 48;
@@ -416,35 +419,35 @@ abstract final class AppMetric {
   /// Search field corner.
   static const double radiusField = 10;
 
-  /// Button corner.
-  static const double radiusButton = 10;
+  /// Button corner (v7 按钮 11).
+  static const double radiusButton = 11;
 
-  /// Card corner.
-  static const double radiusCard = 12;
+  /// Card corner (v7 卡 13).
+  static const double radiusCard = 13;
 
-  /// Dialog corner.
-  static const double radiusDialog = 16;
+  /// Dialog corner (v7 弹层 22).
+  static const double radiusDialog = 22;
 
-  /// Bottom sheet corner.
-  static const double radiusSheet = 20;
+  /// Bottom sheet corner (v7 弹层 22).
+  static const double radiusSheet = 22;
 
-  /// Floating dock corner.
-  static const double radiusDock = 26;
+  /// Floating dock corner (v7 `.dock` 24).
+  static const double radiusDock = 24;
 
-  /// Dock glass height (328 × 66 on the 360dp baseline).
-  static const double dockHeight = 66;
+  /// Dock glass height (v7 `.dock` 64).
+  static const double dockHeight = 64;
 
-  /// Maximum dock width; wider screens keep the phone proportion.
-  static const double dockMaxWidth = 328;
+  /// Maximum dock width; v7 `.dock` spans 390−14×2 = 362.
+  static const double dockMaxWidth = 362;
 
-  /// Selected dock capsule: 62 × 52, corner 19 — covers icon *and* label.
-  static const double dockPillWidth = 62;
-  static const double dockPillHeight = 52;
-  static const double radiusDockPill = 19;
+  /// Selected dock capsule (v7 `.di` 60 × 50, corner 18).
+  static const double dockPillWidth = 60;
+  static const double dockPillHeight = 50;
+  static const double radiusDockPill = 18;
 
-  /// Centre vinyl: 52dp disc inside a 58dp progress ring.
-  static const double dockDisc = 52;
-  static const double dockRing = 58;
+  /// Centre vinyl (v7 `.dplay` 56dp disc).
+  static const double dockDisc = 56;
+  static const double dockRing = 56;
 
   /// Lists leave this much room below their last row so content can scroll
   /// under the floating dock instead of stopping above it.
@@ -453,13 +456,14 @@ abstract final class AppMetric {
 
 /// Type scale for the redesign. Every style takes its colors from [AppPalette].
 abstract final class AppType {
-  /// Page title in the top bar.
+  /// Page title in the top bar (v7 `.ttl b` 16/600).
   static TextStyle pageTitle(AppPalette palette) {
     AppLog.instance.trace("lib/common/theme.dart::AppType.pageTitle");
     return TextStyle(
-      fontSize: 17,
+      fontSize: 16,
       fontWeight: FontWeight.w600,
       height: 1.3,
+      letterSpacing: .01,
       color: palette.textPrimary,
     );
   }
@@ -486,33 +490,33 @@ abstract final class AppType {
     );
   }
 
-  /// List row title, at most two lines.
+  /// List row title, at most two lines (v7 列表主行 12.5/500).
   static TextStyle listTitle(AppPalette palette) {
     AppLog.instance.trace("lib/common/theme.dart::AppType.listTitle");
     return TextStyle(
-      fontSize: 15,
+      fontSize: 12.5,
       fontWeight: FontWeight.w500,
       height: 1.35,
       color: palette.textPrimary,
     );
   }
 
-  /// List row subtitle.
+  /// List row subtitle (v7 辅助 10.5).
   static TextStyle listSubtitle(AppPalette palette) {
     AppLog.instance.trace("lib/common/theme.dart::AppType.listSubtitle");
     return TextStyle(
-      fontSize: 12,
+      fontSize: 10.5,
       fontWeight: FontWeight.w400,
-      height: 1.35,
+      height: 1.4,
       color: palette.textSecondary,
     );
   }
 
-  /// Tabular metadata such as durations and ranks.
+  /// Tabular metadata such as durations and ranks (v7 数字 9.5 mono).
   static TextStyle caption(AppPalette palette) {
     AppLog.instance.trace("lib/common/theme.dart::AppType.caption");
     return TextStyle(
-      fontSize: 11,
+      fontSize: 9.5,
       fontWeight: FontWeight.w400,
       height: 1.3,
       color: palette.textFaint,
@@ -643,12 +647,12 @@ AppPalette _buildPalette({
   final bg = oled
       ? const Color(0xFF000000)
       : dark
-      ? const Color(0xFF0E0F11)
+      ? const Color(0xFF0E0F0E)
       : const Color(0xFFFFFFFF);
   final surface = oled
       ? const Color(0xFF000000)
       : dark
-      ? const Color(0xFF17181B)
+      ? const Color(0xFF17181A)
       : const Color(0xFFFFFFFF);
   final accent = dark ? _liftForDark(accentSeed) : accentSeed;
   return AppPalette(
@@ -664,10 +668,10 @@ AppPalette _buildPalette({
         : dark
         ? const Color(0xFF121316)
         : const Color(0xFFF4F5F7),
-    textPrimary: dark ? const Color(0xFFF2F3F5) : const Color(0xFF14161A),
-    textSecondary: dark ? const Color(0xFF9CA3AE) : const Color(0xFF5B6270),
-    textFaint: dark ? const Color(0xFF6C737D) : const Color(0xFF969CA6),
-    hairline: dark ? const Color(0xFF272A30) : const Color(0xFFEDEEF1),
+    textPrimary: dark ? const Color(0xFFD8D7D2) : const Color(0xFF14161A),
+    textSecondary: dark ? const Color(0xFF9299A4) : const Color(0xFF5B6270),
+    textFaint: dark ? const Color(0xFF68655F) : const Color(0xFF969CA6),
+    hairline: dark ? const Color(0xFF26272B) : const Color(0xFFEDEEF1),
     hairlineStrong: dark ? const Color(0xFF383C44) : const Color(0xFFDCDFE4),
     accent: accent,
     // Opaque wash keeps text contrast predictable on every neutral surface.
@@ -676,10 +680,10 @@ AppPalette _buildPalette({
       dark ? bg : Colors.white,
     ),
     onAccent: dark ? const Color(0xFF1A0F0C) : const Color(0xFFFFFFFF),
-    glassTop: dark ? const Color(0x2EFFFFFF) : const Color(0xE0FFFFFF),
-    glassBottom: dark ? const Color(0x14FFFFFF) : const Color(0xB8FFFFFF),
+    glassTop: dark ? const Color(0x2EFFFFFF) : const Color(0x8FFFFFFF),
+    glassBottom: dark ? const Color(0x14FFFFFF) : const Color(0x4DFFFFFF),
     glassEdge: dark ? const Color(0x38FFFFFF) : const Color(0xF2FFFFFF),
-    scrim: dark ? const Color(0x8A000000) : const Color(0x66000000),
+    scrim: dark ? const Color(0x6614161A) : const Color(0x4714161A),
   );
 }
 
@@ -1017,7 +1021,11 @@ ThemeData getThemeData({
       ),
       focusedBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(AppMetric.radiusField),
-        borderSide: BorderSide(color: palette.accent),
+        borderSide: BorderSide.none,
+      ),
+      disabledBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(AppMetric.radiusField),
+        borderSide: BorderSide.none,
       ),
     ),
     filledButtonTheme: FilledButtonThemeData(style: buttonStyle),

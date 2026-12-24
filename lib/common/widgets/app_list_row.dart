@@ -41,7 +41,9 @@ class AppListRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    AppLog.instance.trace("lib/common/widgets/app_list_row.dart::AppListRow.build");
+    AppLog.instance.trace(
+      "lib/common/widgets/app_list_row.dart::AppListRow.build",
+    );
 
     final palette = AppPalette.of(context);
     final radius = BorderRadius.circular(AppMetric.radiusRow);
@@ -62,7 +64,8 @@ class AppListRow extends StatelessWidget {
                 if (leading != null) ...[leading!, const SizedBox(width: 8)],
                 if (coverUri != null) ...[
                   _cover(palette),
-                  const SizedBox(width: 12),
+                  // v7 列表行：46 封面 + 11 间距。
+                  const SizedBox(width: 11),
                 ],
                 Expanded(
                   child: Column(
@@ -73,7 +76,9 @@ class AppListRow extends StatelessWidget {
                         title,
                         maxLines: titleMaxLines,
                         overflow: TextOverflow.ellipsis,
-                        style: AppType.listTitle(palette),
+                        // v7 主行 12.5/600。
+                        style: AppType.listTitle(palette)
+                            .copyWith(fontWeight: FontWeight.w600),
                       ),
                       if (subtitle != null && subtitle.isNotEmpty) ...[
                         const SizedBox(height: 2),
@@ -81,16 +86,15 @@ class AppListRow extends StatelessWidget {
                           subtitle,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: AppType.listSubtitle(palette),
+                          // v7 副行 10/ink3。
+                          style: AppType.listSubtitle(palette)
+                              .copyWith(fontSize: 10, color: palette.textFaint),
                         ),
                       ],
                     ],
                   ),
                 ),
-                if (trailing != null) ...[
-                  const SizedBox(width: 8),
-                  trailing!,
-                ],
+                if (trailing != null) ...[const SizedBox(width: 8), trailing!],
                 if (showChevron)
                   Icon(
                     Icons.chevron_right_rounded,
@@ -112,9 +116,9 @@ class AppListRow extends StatelessWidget {
 
     final uri = coverUri;
     return ClipRRect(
-      borderRadius: BorderRadius.circular(AppMetric.radiusCover),
+      borderRadius: BorderRadius.circular(8),
       child: SizedBox.square(
-        dimension: AppMetric.coverSize,
+        dimension: 46,
         child: ColoredBox(
           color: palette.sunken,
           child: uri == null

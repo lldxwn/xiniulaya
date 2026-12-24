@@ -1,3 +1,12 @@
+喜牛拉雅 (xiniulaya)
+====================
+This repository is a modified version of XMPlus
+(https://github.com/teikengstudio/XMPlus) and is distributed under
+GNU AGPL version 3 or later (SPDX: AGPL-3.0-or-later). See LICENSE.
+The corresponding source of this modified version is available at
+https://github.com/lldxwn/xiniulaya. All original copyright, license and
+third-party notices below are retained. No warranty is provided.
+
 Ximalaya reusable component, exported from XIAOYA Nano
 Copyright (c) 2026 XIAOYA Nano contributors
 
@@ -151,7 +160,7 @@ are indexed with SHA256 in licenses/android/SOURCES.json. FFmpeg n6.0 reuses
 licenses/native/sources/FFmpeg-ea3d24bbe3c58b171e55fe2151fc7ffaca3ab3d2.tar.gz
 instead of duplicating it. Sources are development/release-source materials,
 not runtime assets. Obtain the matching application source/release from
-https://github.com/teikengstudio/XMPlus and retain these materials and all
+https://github.com/lldxwn/xiniulaya (based on https://github.com/teikengstudio/XMPlus) and retain these materials and all
 applicable notices when redistributing; LGPL/GPL source and modification /
 relinking rights are not replaced by the wrapper license or this summary.
 

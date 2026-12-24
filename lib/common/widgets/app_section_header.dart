@@ -11,13 +11,17 @@ class AppSectionHeader extends StatelessWidget {
   const AppSectionHeader({
     required this.title,
     this.onMore,
+    this.onTitleTap,
+    this.busy = false,
     this.moreLabel = '更多',
-    this.padding = const EdgeInsets.only(top: 12, bottom: AppMetric.titleToContent),
+    this.padding = const EdgeInsets.only(top: 18, bottom: 9),
     super.key,
   });
 
   final String title;
   final VoidCallback? onMore;
+  final VoidCallback? onTitleTap;
+  final bool busy;
   final String moreLabel;
   final EdgeInsetsGeometry padding;
 
@@ -33,12 +37,43 @@ class AppSectionHeader extends StatelessWidget {
       child: Row(
         children: [
           Expanded(
-            child: Text(
-              title,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: AppType.sectionTitle(palette),
-            ),
+            child: onTitleTap == null
+                ? Text(
+                    title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: AppType.sectionTitle(palette),
+                  )
+                : InkWell(
+                    onTap: onTitleTap,
+                    borderRadius: BorderRadius.circular(AppMetric.radiusChip),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 2),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Flexible(
+                            child: Text(
+                              title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: AppType.sectionTitle(palette),
+                            ),
+                          ),
+                          if (busy) ...[
+                            const SizedBox(width: 6),
+                            SizedBox.square(
+                              dimension: 12,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 1.6,
+                                color: palette.accent,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ),
           ),
           if (onMore != null) ...[
             const SizedBox(width: 8),

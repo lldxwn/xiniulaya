@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import "../../services/app_log.dart";
@@ -12,6 +13,7 @@ Future<T?> showLocalPanel<T>({
   required WidgetBuilder builder,
   double width = 480,
   double height = 680,
+  ValueListenable<double>? heightListenable,
   bool showHeader = true,
 }) {
   AppLog.instance.trace("lib/common/widgets/local_panel.dart::showLocalPanel");
@@ -32,7 +34,10 @@ Future<T?> showLocalPanel<T>({
       "lib/common/widgets/local_panel.dart::showLocalPanel.frame",
     );
     final palette = AppPalette.of(context);
-    final wide = MediaQuery.sizeOf(context).width >= 700;
+    final screen = MediaQuery.sizeOf(context);
+    final wide = screen.width >= 700;
+    // 横屏手机高度有限，压缩面板标题栏，给列表内容多留一行空间。
+    final compactHeader = screen.height < 480;
     return Material(
       color: palette.raised,
       clipBehavior: Clip.antiAlias,
@@ -41,7 +46,7 @@ Future<T?> showLocalPanel<T>({
         children: [
           if (showHeader) ...[
             SizedBox(
-              height: 52,
+              height: compactHeader ? 42 : 52,
               child: Row(
                 children: [
                   const SizedBox(width: 20),
@@ -87,7 +92,21 @@ Future<T?> showLocalPanel<T>({
     );
   }
 
-  if (MediaQuery.sizeOf(context).width >= 700) {
+  final screen = MediaQuery.sizeOf(context);
+  if (screen.width >= 700) {
+    final landscape = screen.width > screen.height;
+    // 横屏（手机横屏、平板横屏）时屏幕高度很小：收窄四周留白并放宽面板，
+    // 让弹窗接近可用高度，列表、评论等内容能显示更多行。
+    final inset = landscape
+        ? const EdgeInsets.symmetric(horizontal: 12, vertical: 8)
+        : const EdgeInsets.fromLTRB(24, 64, 20, 24);
+    final maxPanelWidth = math.max(0.0, screen.width - inset.horizontal);
+    final maxPanelHeight = math.max(0.0, screen.height - inset.vertical);
+    final panelWidth = math.min(
+      landscape ? math.min(math.max(width, screen.width * 0.72), 720.0) : width,
+      maxPanelWidth,
+    );
+    final panelHeight = math.min(height, maxPanelHeight);
     return showDialog<T>(
       context: context,
       barrierColor: colors.scrim.withValues(alpha: dark ? .34 : .18),
@@ -98,7 +117,7 @@ Future<T?> showLocalPanel<T>({
         );
         return Dialog(
           alignment: Alignment.centerRight,
-          insetPadding: const EdgeInsets.fromLTRB(24, 64, 20, 24),
+          insetPadding: inset,
           elevation: 16,
           shadowColor: colors.shadow.withValues(alpha: dark ? .32 : .14),
           surfaceTintColor: Colors.transparent,
@@ -107,8 +126,21 @@ Future<T?> showLocalPanel<T>({
             side: BorderSide(color: colors.outlineVariant),
           ),
           clipBehavior: Clip.antiAlias,
-          constraints: BoxConstraints(maxWidth: width),
-          child: SizedBox(width: width, height: height, child: frame(context)),
+          constraints: BoxConstraints(maxWidth: panelWidth),
+          child: heightListenable == null
+              ? SizedBox(
+                  width: panelWidth,
+                  height: panelHeight,
+                  child: frame(context),
+                )
+              : ValueListenableBuilder<double>(
+                  valueListenable: heightListenable,
+                  builder: (context, value, _) => SizedBox(
+                    width: panelWidth,
+                    height: math.min(value, maxPanelHeight),
+                    child: frame(context),
+                  ),
+                ),
         );
       },
     );
@@ -134,9 +166,19 @@ Future<T?> showLocalPanel<T>({
             AppLog.instance.trace(
               "lib/common/widgets/local_panel.dart::showLocalPanel.closure#2.closure#1",
             );
-            return SizedBox(
-              height: math.min(height, constraints.maxHeight * 0.9),
-              child: frame(context),
+            final maxHeight = constraints.maxHeight * 0.9;
+            if (heightListenable == null) {
+              return SizedBox(
+                height: math.min(height, maxHeight),
+                child: frame(context),
+              );
+            }
+            return ValueListenableBuilder<double>(
+              valueListenable: heightListenable,
+              builder: (context, value, _) => SizedBox(
+                height: math.min(value, maxHeight),
+                child: frame(context),
+              ),
             );
           },
         ),

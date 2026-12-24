@@ -1,9 +1,12 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
 import '../api/xmly_client.dart';
 import '../api/xmly_experience.dart';
 import '../common/theme.dart';
 import '../common/widgets/app_controls.dart';
+import '../common/widgets/app_toast.dart';
 import '../common/widgets/app_top_bar.dart';
 import '../common/widgets/local_panel.dart';
 import '../models/xmly_models.dart';
@@ -12,6 +15,7 @@ import '../services/app_log.dart';
 import '../storage/app_storage.dart';
 import '../services/playback_policy.dart';
 import 'playback_volume_control.dart';
+import 'player_shortcuts.dart';
 
 // Track only this setting's writes, including same-value/ABA updates, so a late
 // declined dialog cannot undo a newer choice for the global or album scope.
@@ -172,11 +176,10 @@ Future<void> showQuickPlaybackSettings(
   );
 
   var global = albumId == null;
-  var saving = false;
-  var fullSettings = false;
   await showLocalPanel<void>(
     context: context,
-    title: skipOnly ? '跳过片头片尾' : '播放选项',
+    title: skipOnly ? '跳过片头片尾' : '播放设置',
+    height: 780,
     builder: (context) {
       AppLog.instance.trace(
         "lib/pages/playback_settings_page.dart::showQuickPlaybackSettings.closure#1",
@@ -194,86 +197,30 @@ Future<void> showQuickPlaybackSettings(
                   child: AppSegmentedControl<bool>(
                     options: const [(false, '此专辑'), (true, '全局')],
                     selected: global,
-                    onChanged: saving
-                        ? null
-                        : (value) {
-                            AppLog.instance.trace(
-                              "lib/pages/playback_settings_page.dart::showQuickPlaybackSettings.closure#1.closure#1.closure#1",
-                            );
-                            setPanelState(() {
-                              AppLog.instance.trace(
-                                "lib/pages/playback_settings_page.dart::showQuickPlaybackSettings.closure#1.closure#1.closure#1.closure#1",
-                              );
-                              global = value;
-                            });
-                          },
+                    onChanged: (value) {
+                      AppLog.instance.trace(
+                        "lib/pages/playback_settings_page.dart::showQuickPlaybackSettings.closure#1.closure#1.closure#1",
+                      );
+                      setPanelState(() {
+                        AppLog.instance.trace(
+                          "lib/pages/playback_settings_page.dart::showQuickPlaybackSettings.closure#1.closure#1.closure#1.closure#1",
+                        );
+                        global = value;
+                      });
+                    },
                   ),
                 ),
+              // v7 第10屏：所有设置项一次性展示，不再用「完整播放设置」二次展开。
               Expanded(
                 child: PlaybackSettingsPage(
-                  key: ValueKey((global, fullSettings)),
+                  key: ValueKey(global),
                   runtime: runtime,
                   albumId: global ? null : albumId,
                   albumTitle: global ? null : albumTitle,
                   embedded: true,
-                  quick: !fullSettings,
                   skipOnly: skipOnly,
-                  onSavingChanged: (value) {
-                    AppLog.instance.trace(
-                      "lib/pages/playback_settings_page.dart::showQuickPlaybackSettings.closure#1.closure#1.closure#2",
-                    );
-
-                    if (context.mounted)
-                      setPanelState(() {
-                        AppLog.instance.trace(
-                          "lib/pages/playback_settings_page.dart::showQuickPlaybackSettings.closure#1.closure#1.closure#2.closure#1",
-                        );
-                        saving = value;
-                      });
-                  },
-                  onOpenFullSettings: () {
-                    AppLog.instance.trace(
-                      "lib/pages/playback_settings_page.dart::showQuickPlaybackSettings.closure#1.closure#1.closure#3",
-                    );
-
-                    setPanelState(() {
-                      AppLog.instance.trace(
-                        "lib/pages/playback_settings_page.dart::showQuickPlaybackSettings.closure#1.closure#1.closure#3.closure#1",
-                      );
-                      fullSettings = true;
-                    });
-                  },
-                  onOpenGlobalSettings: () {
-                    AppLog.instance.trace(
-                      "lib/pages/playback_settings_page.dart::showQuickPlaybackSettings.closure#1.closure#1.closure#4",
-                    );
-                    setPanelState(() {
-                      AppLog.instance.trace(
-                        "lib/pages/playback_settings_page.dart::showQuickPlaybackSettings.closure#1.closure#1.closure#4.closure#1",
-                      );
-                      global = true;
-                    });
-                  },
                 ),
               ),
-              if (fullSettings && !skipOnly)
-                TextButton.icon(
-                  onPressed: saving
-                      ? null
-                      : () {
-                          AppLog.instance.trace(
-                            "lib/pages/playback_settings_page.dart::showQuickPlaybackSettings.closure#1.closure#1.closure#5",
-                          );
-                          setPanelState(() {
-                            AppLog.instance.trace(
-                              "lib/pages/playback_settings_page.dart::showQuickPlaybackSettings.closure#1.closure#1.closure#5.closure#1",
-                            );
-                            fullSettings = false;
-                          });
-                        },
-                  icon: const Icon(Icons.unfold_less_rounded),
-                  label: const Text('收起高级设置'),
-                ),
             ],
           );
         },
@@ -288,21 +235,13 @@ class PlaybackSettingsPage extends StatefulWidget {
     this.albumId,
     this.albumTitle,
     this.embedded = false,
-    this.quick = false,
     this.skipOnly = false,
-    this.onSavingChanged,
-    this.onOpenFullSettings,
-    this.onOpenGlobalSettings,
     super.key,
   });
   final AppRuntime runtime;
   final String? albumId, albumTitle;
   final bool embedded;
-  final bool quick;
   final bool skipOnly;
-  final ValueChanged<bool>? onSavingChanged;
-  final VoidCallback? onOpenFullSettings;
-  final VoidCallback? onOpenGlobalSettings;
 
   @override
   State<PlaybackSettingsPage> createState() {
@@ -315,14 +254,15 @@ class PlaybackSettingsPage extends StatefulWidget {
 
 class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
   bool _busy = false;
+  int _segment = 0;
   String? _error;
   String? _historyResult;
   final Map<String, double> _drafts = {};
   final Map<String, String> _integerDrafts = {};
-  int _integerDraftRevision = 0;
   int _recommendationGeneration = 0;
   bool Function()? _recommendationCurrent;
   String? _skipResult;
+  Object? _runtimeFingerprint;
 
   @override
   void initState() {
@@ -330,7 +270,8 @@ class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
       'lib/pages/playback_settings_page.dart::_PlaybackSettingsPageState.initState',
     );
     super.initState();
-    widget.runtime.addListener(_invalidateRecommendation);
+    _runtimeFingerprint = _safeFingerprint();
+    widget.runtime.addListener(_runtimeChanged);
   }
 
   @override
@@ -340,8 +281,9 @@ class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
     );
     super.didUpdateWidget(oldWidget);
     if (oldWidget.runtime != widget.runtime) {
-      oldWidget.runtime.removeListener(_invalidateRecommendation);
-      widget.runtime.addListener(_invalidateRecommendation);
+      oldWidget.runtime.removeListener(_runtimeChanged);
+      widget.runtime.addListener(_runtimeChanged);
+      _runtimeFingerprint = _safeFingerprint();
     }
     if (oldWidget.runtime != widget.runtime ||
         oldWidget.albumId != widget.albumId) {
@@ -349,7 +291,58 @@ class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
       _integerDrafts.clear();
       _drafts.clear();
       _skipResult = null;
+      _runtimeFingerprint = _safeFingerprint();
     }
+  }
+
+  Object? _safeFingerprint() {
+    try {
+      final resolved = PlaybackSettings.resolve(
+        _global,
+        widget.albumId == null ? const {} : _album,
+      );
+      final player = widget.runtime.player;
+      final download = _settings['download'] as Map? ?? const {};
+      return Object.hashAll([
+        resolved.speed,
+        resolved.volume,
+        resolved.masterVolume,
+        resolved.masterMuted,
+        resolved.skipIntroSeconds,
+        resolved.skipOutroSeconds,
+        resolved.seekBackwardSeconds,
+        resolved.seekForwardSeconds,
+        resolved.autoNext,
+        resolved.listenAndDownload,
+        resolved.loopMode,
+        resolved.disableLocalResume,
+        resolved.disableCloudResume,
+        _global['syncHistory'],
+        download['pauseDownloadWithPlayback'],
+        download['continueDownloadAfterSleep'],
+        player.current?.id,
+        player.current?.albumId,
+        player.duration,
+        player.playbackIdentity,
+        widget.runtime.client.accountAvailable,
+      ]);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Playback ticks notify the runtime every second; only rebuild when values
+  /// this sheet actually renders changed (settings, track duration, account).
+  void _runtimeChanged() {
+    AppLog.instance.trace(
+      'lib/pages/playback_settings_page.dart::_PlaybackSettingsPageState._runtimeChanged',
+    );
+    _invalidateRecommendation();
+    if (!mounted) return;
+    final next = _safeFingerprint();
+    if (next == _runtimeFingerprint) return;
+    _runtimeFingerprint = next;
+    setState(() {});
   }
 
   void _invalidateRecommendation() {
@@ -368,7 +361,7 @@ class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
     );
     _recommendationGeneration++;
     _recommendationCurrent = null;
-    widget.runtime.removeListener(_invalidateRecommendation);
+    widget.runtime.removeListener(_runtimeChanged);
     super.dispose();
   }
 
@@ -445,7 +438,6 @@ class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
         _error = null;
         _skipResult = null;
       });
-      widget.onSavingChanged?.call(true);
       var applying = false;
       try {
         final recommendation = await XmlyExperience(client)
@@ -567,7 +559,6 @@ class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
             );
             _busy = false;
           });
-          widget.onSavingChanged?.call(false);
         }
       }
     });
@@ -602,7 +593,6 @@ class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
         _busy = true;
         _error = null;
       });
-      widget.onSavingChanged?.call(true);
       try {
         await persistPlaybackSetting(
           widget.runtime,
@@ -647,47 +637,59 @@ class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
             );
             _busy = false;
           });
-          widget.onSavingChanged?.call(false);
         }
       }
     });
   }
 
-  Widget _inherit(String key) {
+  Widget _sourceLine(String key) {
     AppLog.instance.trace(
-      "lib/pages/playback_settings_page.dart::_PlaybackSettingsPageState._inherit",
+      "lib/pages/playback_settings_page.dart::_PlaybackSettingsPageState._sourceLine",
     );
     final palette = AppPalette.of(context);
-    return widget.albumId != null && _album.containsKey(key)
-        ? Padding(
-            padding: const EdgeInsets.fromLTRB(10, 0, 10, 6),
-            child: Align(
-              alignment: Alignment.centerLeft,
-              child: TextButton(
-                key: ValueKey('inherit:$key'),
-                onPressed: _busy
-                    ? null
-                    : () {
-                        AppLog.instance.trace(
-                          "lib/pages/playback_settings_page.dart::_PlaybackSettingsPageState._inherit.closure#1",
-                        );
-                        _save(key, null);
-                      },
-                style: TextButton.styleFrom(
-                  foregroundColor: palette.accent,
-                  minimumSize: const Size(0, 34),
-                  padding: const EdgeInsets.symmetric(horizontal: 4),
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  textStyle: const TextStyle(
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w500,
-                  ),
+    final overridden = widget.albumId != null && _album.containsKey(key);
+    return Row(
+      children: [
+        Flexible(
+          child: Text(
+            _source(key),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 11.5,
+              height: 1.3,
+              color: palette.textFaint,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
+        ),
+        if (overridden)
+          GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: () {
+              AppLog.instance.trace(
+                "lib/pages/playback_settings_page.dart::_PlaybackSettingsPageState._sourceLine.closure#1",
+              );
+              if (_busy) return;
+              _save(key, null);
+            },
+            child: Padding(
+              padding: const EdgeInsets.only(left: 6),
+              child: Text(
+                '恢复继承',
+                maxLines: 1,
+                style: TextStyle(
+                  fontSize: 11.5,
+                  height: 1.3,
+                  fontWeight: FontWeight.w500,
+                  color: palette.accent,
+                  fontFeatures: const [FontFeature.tabularFigures()],
                 ),
-                child: const Text('恢复继承全局'),
               ),
             ),
-          )
-        : const SizedBox.shrink();
+          ),
+      ],
+    );
   }
 
   Widget _section(
@@ -756,23 +758,7 @@ class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
         ),
         Padding(
           padding: const EdgeInsets.fromLTRB(14, 2, 14, 0),
-          child: Row(
-            children: [
-              Expanded(
-                child: Text(
-                  _source(key),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    height: 1.3,
-                    color: palette.textFaint,
-                    fontFeatures: const [FontFeature.tabularFigures()],
-                  ),
-                ),
-              ),
-            ],
-          ),
+          child: _sourceLine(key),
         ),
         SliderTheme(
           data: SliderTheme.of(context).copyWith(
@@ -795,35 +781,32 @@ class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
             divisions: divisions,
             label: label(current),
             semanticFormatterCallback: label,
-            onChanged: _busy
-                ? null
-                : (value) {
-                    AppLog.instance.trace(
-                      "lib/pages/playback_settings_page.dart::_PlaybackSettingsPageState._slider.closure#1",
-                    );
-                    setState(() {
-                      AppLog.instance.trace(
-                        "lib/pages/playback_settings_page.dart::_PlaybackSettingsPageState._slider.closure#1.closure#1",
-                      );
-                      _drafts[key] = value;
-                    });
-                  },
-            onChangeEnd: _busy
-                ? null
-                : (value) async {
-                    AppLog.instance.trace(
-                      "lib/pages/playback_settings_page.dart::_PlaybackSettingsPageState._slider.closure#2",
-                    );
-
-                    await _save(key, double.parse(value.toStringAsFixed(2)));
-                    if (mounted)
-                      setState(() {
-                        AppLog.instance.trace(
-                          "lib/pages/playback_settings_page.dart::_PlaybackSettingsPageState._slider.closure#2.closure#1",
-                        );
-                        _drafts.remove(key);
-                      });
-                  },
+            onChanged: (value) {
+              AppLog.instance.trace(
+                "lib/pages/playback_settings_page.dart::_PlaybackSettingsPageState._slider.closure#1",
+              );
+              if (_busy) return;
+              setState(() {
+                AppLog.instance.trace(
+                  "lib/pages/playback_settings_page.dart::_PlaybackSettingsPageState._slider.closure#1.closure#1",
+                );
+                _drafts[key] = value;
+              });
+            },
+            onChangeEnd: (value) async {
+              AppLog.instance.trace(
+                "lib/pages/playback_settings_page.dart::_PlaybackSettingsPageState._slider.closure#2",
+              );
+              if (_busy) return;
+              await _save(key, double.parse(value.toStringAsFixed(2)));
+              if (mounted)
+                setState(() {
+                  AppLog.instance.trace(
+                    "lib/pages/playback_settings_page.dart::_PlaybackSettingsPageState._slider.closure#2.closure#1",
+                  );
+                  _drafts.remove(key);
+                });
+            },
           ),
         ),
         if (key == 'speed')
@@ -834,20 +817,15 @@ class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
                 for (final speed in [0.75, 1.0, 1.25, 1.5, 2.0]) '${speed}×',
               ],
               selected: const [0.75, 1.0, 1.25, 1.5, 2.0].indexOf(current),
-              onSelected: _busy
-                  ? null
-                  : (index) {
-                      AppLog.instance.trace(
-                        "lib/pages/playback_settings_page.dart::_PlaybackSettingsPageState._slider.closure#3",
-                      );
-                      _save(key, const [0.75, 1.0, 1.25, 1.5, 2.0][index]);
-                    },
+              onSelected: (index) {
+                AppLog.instance.trace(
+                  "lib/pages/playback_settings_page.dart::_PlaybackSettingsPageState._slider.closure#3",
+                );
+                if (_busy) return;
+                _save(key, const [0.75, 1.0, 1.25, 1.5, 2.0][index]);
+              },
             ),
           ),
-        Padding(
-          padding: const EdgeInsets.only(bottom: 2),
-          child: _inherit(key),
-        ),
       ],
     );
   }
@@ -862,31 +840,29 @@ class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
         AppSecondsStepper(
           title: title,
           caption: _source(key),
+          captionActionLabel: widget.albumId != null && _album.containsKey(key)
+              ? '恢复继承'
+              : null,
+          onCaptionAction: () => _save(key, null),
           value: (int.tryParse(_integerDrafts[key] ?? '') ?? value).clamp(
             min,
             max,
           ),
           min: min,
           max: max,
-          enabled: !_busy,
-          focusKey: ValueKey('$key:${_integerDraftRevision}'),
           onChanged: (seconds) {
             AppLog.instance.trace(
               "lib/pages/playback_settings_page.dart::_PlaybackSettingsPageState._number.closure#1",
             );
+            if (_busy) return;
             setState(() {
               AppLog.instance.trace(
                 "lib/pages/playback_settings_page.dart::_PlaybackSettingsPageState._number.closure#1.closure#1",
               );
               _integerDrafts[key] = '$seconds';
-              _integerDraftRevision++;
             });
             _save(key, seconds);
           },
-        ),
-        Padding(
-          padding: const EdgeInsets.only(bottom: 2),
-          child: _inherit(key),
         ),
       ],
     );
@@ -912,25 +888,16 @@ class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
               color: AppPalette.of(context).textPrimary,
             ),
           ),
-          subtitle: Text(
-            _source(key),
-            style: TextStyle(
-              fontSize: 11.5,
-              height: 1.3,
-              color: AppPalette.of(context).textFaint,
-            ),
-          ),
+          subtitle: _sourceLine(key),
           value: value,
-          onChanged: _busy
-              ? null
-              : (value) {
-                  AppLog.instance.trace(
-                    "lib/pages/playback_settings_page.dart::_PlaybackSettingsPageState._toggle.closure#1",
-                  );
-                  _save(key, value);
-                },
+          onChanged: (value) {
+            AppLog.instance.trace(
+              "lib/pages/playback_settings_page.dart::_PlaybackSettingsPageState._toggle.closure#1",
+            );
+            if (_busy) return;
+            _save(key, value);
+          },
         ),
-        _inherit(key),
       ],
     );
   }
@@ -940,6 +907,10 @@ class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
       "lib/pages/playback_settings_page.dart::_PlaybackSettingsPageState._sync",
     );
 
+    if (value && !widget.runtime.client.accountAvailable) {
+      if (mounted) AppToast.show(context, '请先登录账号后再开启上传');
+      return;
+    }
     if (value) {
       final allowed = await showDialog<bool>(
         context: context,
@@ -1133,358 +1104,389 @@ class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
       "lib/pages/playback_settings_page.dart::_PlaybackSettingsPageState.build",
     );
 
-    final content = ListenableBuilder(
-      listenable: widget.runtime,
-      builder: (context, _) {
-        AppLog.instance.trace(
-          "lib/pages/playback_settings_page.dart::_PlaybackSettingsPageState.build.closure#1",
-        );
-
-        PlaybackSettings resolved;
-        try {
-          resolved = PlaybackSettings.resolve(
-            _global,
-            widget.albumId == null ? const {} : _album,
-          );
-        } on FormatException catch (error) {
-          return Center(child: Text('播放设置无效：${error.message}'));
-        }
-        final download = _settings['download'] as Map? ?? const {};
-        return SafeArea(
-          top: false,
-          child: Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 720),
-              child: ListView(
-                padding: EdgeInsets.fromLTRB(
-                  MediaQuery.sizeOf(context).width < 320 ? 10 : 18,
-                  8,
-                  MediaQuery.sizeOf(context).width < 320 ? 10 : 18,
-                  24,
+    PlaybackSettings resolved;
+    try {
+      resolved = PlaybackSettings.resolve(
+        _global,
+        widget.albumId == null ? const {} : _album,
+      );
+    } on FormatException catch (error) {
+      return Center(child: Text('播放设置无效：${error.message}'));
+    }
+    final download = _settings['download'] as Map? ?? const {};
+    final content = SafeArea(
+      top: false,
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 720),
+          child: ListView(
+            padding: EdgeInsets.fromLTRB(
+              MediaQuery.sizeOf(context).width < 320 ? 10 : 18,
+              8,
+              MediaQuery.sizeOf(context).width < 320 ? 10 : 18,
+              24,
+            ),
+            children: [
+              if (!widget.skipOnly && widget.albumId == null)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(2, 0, 2, 14),
+                  child: Row(
+                    children: [
+                      _SegmentPill(
+                        label: '播放',
+                        selected: _segment == 0,
+                        onTap: () => setState(() => _segment = 0),
+                      ),
+                      const SizedBox(width: 6),
+                      _SegmentPill(
+                        label: '同步与下载',
+                        selected: _segment == 1,
+                        onTap: () => setState(() => _segment = 1),
+                      ),
+                      const Spacer(),
+                      Text(
+                        '${_segment + 1}/2',
+                        style: TextStyle(
+                          fontSize: 10,
+                          height: 1.2,
+                          color: AppPalette.of(context).textFaint,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
-                children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(6, 0, 6, 14),
+                child: Text(
+                  widget.albumId == null
+                      ? _segment == 0
+                            ? '播放、跳过与快进；下一页是同步与下载。'
+                            : '历史恢复、上传与下载偏好；改完可直接退出。'
+                      : '${widget.albumTitle?.isNotEmpty == true ? widget.albumTitle : '当前专辑'} · 未单独设置的项目继承全局',
+                  style: TextStyle(
+                    fontSize: 10.5,
+                    height: 1.6,
+                    color: AppPalette.of(context).textFaint,
+                  ),
+                ),
+              ),
+              SizedBox(
+                height: 4,
+                child: _busy
+                    ? const LinearProgressIndicator(minHeight: 4)
+                    : null,
+              ),
+              if (_error != null)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                  child: Text(
+                    _error!,
+                    key: const ValueKey('playbackError'),
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.error,
+                    ),
+                  ),
+                ),
+              if (!widget.skipOnly && (_segment == 0 || widget.albumId != null))
+                _section('声音', [
                   Padding(
-                    padding: const EdgeInsets.fromLTRB(6, 0, 6, 16),
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            '主音量',
+                            style: Theme.of(context).textTheme.titleMedium,
+                          ),
+                        ),
+                        PlaybackVolumeControl(runtime: widget.runtime),
+                      ],
+                    ),
+                  ),
+                  Padding(
+                    padding: EdgeInsets.symmetric(horizontal: 16),
                     child: Text(
-                      widget.albumId == null
-                          ? '对所有专辑生效；专辑可单独设置。'
-                          : '${widget.albumTitle?.isNotEmpty == true ? widget.albumTitle : '当前专辑'} · 未单独设置的项目继承全局',
-                      style: TextStyle(
-                        fontSize: 12,
-                        height: 1.5,
-                        color: AppPalette.of(context).textFaint,
+                      '所有专辑共用，专辑音量可单独调整。',
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
                       ),
                     ),
                   ),
-                  if (_busy) const LinearProgressIndicator(),
-                  if (_error != null)
+                  if (widget.albumId == null)
                     Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 12),
-                      child: Text(
-                        _error!,
-                        key: const ValueKey('playbackError'),
-                        style: TextStyle(
-                          color: Theme.of(context).colorScheme.error,
+                      padding: const EdgeInsets.only(top: 10),
+                      child: ListTile(
+                        key: const ValueKey('openPlayerShortcuts'),
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 4,
+                        ),
+                        dense: true,
+                        leading: const Icon(Icons.tune_rounded, size: 20),
+                        title: const Text('播放器快捷操作'),
+                        subtitle: const Text('选择播放页底部展示的 0–4 个快捷按钮'),
+                        trailing: const Icon(Icons.chevron_right, size: 18),
+                        onTap: () =>
+                            showPlayerShortcutSettings(context, widget.runtime),
+                      ),
+                    ),
+                  const SizedBox(height: 12),
+                  _slider('speed', '播放倍速', resolved.speed, 0.5, 3, 25, (value) {
+                    AppLog.instance.trace(
+                      "lib/pages/playback_settings_page.dart::_PlaybackSettingsPageState.build.closure#1.closure#1",
+                    );
+                    return '${value.toStringAsFixed(2)}×';
+                  }),
+                  const SizedBox(height: 12),
+                  _slider(
+                    'volume',
+                    widget.albumId == null ? '默认专辑音量' : '专辑音量',
+                    resolved.volume,
+                    0,
+                    100,
+                    100,
+                    (value) {
+                      AppLog.instance.trace(
+                        "lib/pages/playback_settings_page.dart::_PlaybackSettingsPageState.build.closure#1.closure#2",
+                      );
+                      return '${value.round()}%';
+                    },
+                  ),
+                ]),
+              if (_segment == 0 || widget.albumId != null)
+                _section('跳过与快进', [
+                  const Padding(
+                    padding: EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                    child: Text('输入秒数后点勾保存，设为 0 则不跳过。'),
+                  ),
+                  _number(
+                    'skipIntroSeconds',
+                    '跳过片头',
+                    resolved.skipIntroSeconds,
+                    0,
+                    3600,
+                  ),
+                  _number(
+                    'skipOutroSeconds',
+                    '跳过片尾',
+                    resolved.skipOutroSeconds,
+                    0,
+                    3600,
+                  ),
+                  if (widget.albumId != null) ...[
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: OutlinedButton.icon(
+                          key: const ValueKey('getSkipRecommendation'),
+                          onPressed: _busy ? null : _getSkipRecommendation,
+                          style: OutlinedButton.styleFrom(
+                            minimumSize: const Size(48, 48),
+                          ),
+                          icon: const Icon(Icons.auto_fix_high_outlined),
+                          label: const Text('获取建议'),
                         ),
                       ),
                     ),
-                  if (!widget.skipOnly)
-                    _section('声音', [
+                    if (_skipResult != null)
                       Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 16),
-                        child: Row(
-                          children: [
-                            Expanded(
-                              child: Text(
-                                '主音量',
-                                style: Theme.of(context).textTheme.titleMedium,
-                              ),
-                            ),
-                            PlaybackVolumeControl(runtime: widget.runtime),
-                          ],
-                        ),
-                      ),
-                      Padding(
-                        padding: EdgeInsets.symmetric(horizontal: 16),
+                        padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
                         child: Text(
-                          '所有专辑共用，专辑音量可单独调整。',
-                          style: Theme.of(context).textTheme.bodySmall
-                              ?.copyWith(
-                                color: Theme.of(context)
-                                    .colorScheme
-                                    .onSurfaceVariant,
-                              ),
+                          _skipResult!,
+                          key: const ValueKey('skipRecommendationResult'),
                         ),
-                      ),
-                      const SizedBox(height: 12),
-                      _slider('speed', '播放倍速', resolved.speed, 0.5, 3, 25, (
-                        value,
-                      ) {
-                        AppLog.instance.trace(
-                          "lib/pages/playback_settings_page.dart::_PlaybackSettingsPageState.build.closure#1.closure#1",
-                        );
-                        return '${value.toStringAsFixed(2)}×';
-                      }),
-                      const SizedBox(height: 12),
-                      _slider(
-                        'volume',
-                        widget.albumId == null ? '默认专辑音量' : '专辑音量',
-                        resolved.volume,
-                        0,
-                        100,
-                        100,
-                        (value) {
-                          AppLog.instance.trace(
-                            "lib/pages/playback_settings_page.dart::_PlaybackSettingsPageState.build.closure#1.closure#2",
-                          );
-                          return '${value.round()}%';
-                        },
-                      ),
-                    ]),
-                  _section('跳过与快进', [
-                    const Padding(
-                      padding: EdgeInsets.symmetric(
-                        horizontal: 16,
-                        vertical: 8,
-                      ),
-                      child: Text('输入秒数后点勾保存，设为 0 则不跳过。'),
-                    ),
-                    _number(
-                      'skipIntroSeconds',
-                      '跳过片头',
-                      resolved.skipIntroSeconds,
-                      0,
-                      3600,
-                    ),
-                    _number(
-                      'skipOutroSeconds',
-                      '跳过片尾',
-                      resolved.skipOutroSeconds,
-                      0,
-                      3600,
-                    ),
-                    if (widget.albumId != null) ...[
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-                        child: Align(
-                          alignment: Alignment.centerLeft,
-                          child: OutlinedButton.icon(
-                            key: const ValueKey('getSkipRecommendation'),
-                            onPressed: _busy ? null : _getSkipRecommendation,
-                            style: OutlinedButton.styleFrom(
-                              minimumSize: const Size(48, 48),
-                            ),
-                            icon: const Icon(Icons.auto_fix_high_outlined),
-                            label: const Text('获取建议'),
-                          ),
-                        ),
-                      ),
-                      if (_skipResult != null)
-                        Padding(
-                          padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
-                          child: Text(
-                            _skipResult!,
-                            key: const ValueKey('skipRecommendationResult'),
-                          ),
-                        ),
-                    ],
-                    if (!widget.quick && !widget.skipOnly) ...[
-                      _number(
-                        'seekBackwardSeconds',
-                        '后退间隔',
-                        resolved.seekBackwardSeconds,
-                        1,
-                        300,
-                      ),
-                      _number(
-                        'seekForwardSeconds',
-                        '前进间隔',
-                        resolved.seekForwardSeconds,
-                        1,
-                        300,
-                      ),
-                    ],
-                    if ((widget.albumId == null ||
-                            widget.runtime.player.current?.albumId ==
-                                widget.albumId) &&
-                        widget.runtime.player.duration > 0 &&
-                        (int.tryParse(
-                                      _integerDrafts['skipIntroSeconds'] ?? '',
-                                    ) ??
-                                    resolved.skipIntroSeconds) +
-                                (int.tryParse(
-                                      _integerDrafts['skipOutroSeconds'] ?? '',
-                                    ) ??
-                                    resolved.skipOutroSeconds) >=
-                            widget.runtime.player.duration)
-                      const Padding(
-                        padding: EdgeInsets.all(16),
-                        child: Text('本集较短，将完整播放。'),
-                      ),
-                  ], expandable: !widget.skipOnly),
-                  if (!widget.skipOnly)
-                    _section('播放方式', [
-                      _toggle('autoNext', '自动播放下一集', resolved.autoNext),
-                      if (!widget.quick)
-                        _toggle(
-                          'listenAndDownload',
-                          '默认边听边下',
-                          resolved.listenAndDownload,
-                        ),
-                      Padding(
-                        padding: const EdgeInsets.all(16),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              '播放顺序',
-                              style: Theme.of(context).textTheme.titleMedium,
-                            ),
-                            const SizedBox(height: 4),
-                            Text(
-                              _source('loopMode'),
-                              style: Theme.of(context).textTheme.bodySmall
-                                  ?.copyWith(
-                                    color: Theme.of(context)
-                                        .colorScheme
-                                        .onSurfaceVariant,
-                                  ),
-                            ),
-                            const SizedBox(height: 12),
-                            _PlaybackChoices<String>(
-                              key: const ValueKey('loopModeOptions'),
-                              options: const [
-                                ('off', '顺序播放'),
-                                ('single', '单集循环'),
-                                ('all', '列表循环'),
-                                ('shuffle', '随机播放'),
-                              ],
-                              selected: resolved.loopMode,
-                              onSelected: _busy
-                                  ? null
-                                  : (value) {
-                                      AppLog.instance.trace(
-                                        "lib/pages/playback_settings_page.dart::_PlaybackSettingsPageState.build.closure#1.closure#3",
-                                      );
-                                      _save('loopMode', value);
-                                    },
-                            ),
-                            _inherit('loopMode'),
-                          ],
-                        ),
-                      ),
-                    ]),
-                  if (!widget.skipOnly) ...[
-                    if (widget.quick)
-                      ListTile(
-                        title: const Text('完整播放设置'),
-                        subtitle: const Text('快进间隔、边听边下及其他偏好'),
-                        trailing: const Icon(Icons.chevron_right),
-                        onTap: _busy ? null : widget.onOpenFullSettings,
-                      )
-                    else if (widget.albumId == null) ...[
-                      _section('历史恢复', [
-                        _toggle(
-                          'disableLocalResume',
-                          '禁用本地恢复',
-                          resolved.disableLocalResume,
-                        ),
-                        _toggle(
-                          'disableCloudResume',
-                          '禁用云端恢复',
-                          resolved.disableCloudResume,
-                        ),
-                      ]),
-                      _section('历史同步', [
-                        SwitchListTile(
-                          key: const ValueKey('syncHistory'),
-                          title: const Text('上传云端收听进度'),
-                          subtitle: const Text('仅控制上传，不影响云端恢复'),
-                          value: _global['syncHistory'] == true,
-                          onChanged: _busy ? null : _sync,
-                        ),
-                        ListTile(
-                          title: const Text('重试进度上传'),
-                          subtitle: _historyResult == null
-                              ? null
-                              : Text(_historyResult!),
-                          trailing: const Icon(Icons.sync),
-                          onTap: _busy ? null : _retryHistory,
-                        ),
-                      ]),
-                      _section('下载与定时', [
-                        SwitchListTile(
-                          title: const Text('暂停播放时也暂停当前下载'),
-                          value: download['pauseDownloadWithPlayback'] == true,
-                          onChanged: _busy
-                              ? null
-                              : (value) {
-                                  AppLog.instance.trace(
-                                    "lib/pages/playback_settings_page.dart::_PlaybackSettingsPageState.build.closure#1.closure#4",
-                                  );
-                                  _downloadOption(
-                                    'pauseDownloadWithPlayback',
-                                    value,
-                                  );
-                                },
-                        ),
-                        SwitchListTile(
-                          title: const Text('定时结束后继续下载'),
-                          value: download['continueDownloadAfterSleep'] == true,
-                          onChanged: _busy
-                              ? null
-                              : (value) {
-                                  AppLog.instance.trace(
-                                    "lib/pages/playback_settings_page.dart::_PlaybackSettingsPageState.build.closure#1.closure#5",
-                                  );
-                                  _downloadOption(
-                                    'continueDownloadAfterSleep',
-                                    value,
-                                  );
-                                },
-                        ),
-                        ListTile(
-                          title: const Text('定时关闭偏好'),
-                          trailing: const Icon(Icons.timer_outlined),
-                          onTap: _busy
-                              ? null
-                              : () {
-                                  AppLog.instance.trace(
-                                    "lib/pages/playback_settings_page.dart::_PlaybackSettingsPageState.build.closure#1.closure#6",
-                                  );
-                                  showSleepTimerDialog(
-                                    context,
-                                    widget.runtime,
-                                    startTimer: false,
-                                  );
-                                },
-                        ),
-                      ]),
-                    ] else
-                      ListTile(
-                        title: const Text('全局播放设置'),
-                        subtitle: const Text('历史同步、下载与定时偏好'),
-                        trailing: const Icon(Icons.chevron_right),
-                        onTap: _busy
-                            ? null
-                            : widget.onOpenGlobalSettings ??
-                                  () {
-                                    AppLog.instance.trace(
-                                      "lib/pages/playback_settings_page.dart::_PlaybackSettingsPageState.build.closure#1.closure#7",
-                                    );
-                                    showQuickPlaybackSettings(
-                                      context,
-                                      widget.runtime,
-                                    );
-                                  },
                       ),
                   ],
-                ],
-              ),
-            ),
+                  if (!widget.skipOnly) ...[
+                    _number(
+                      'seekBackwardSeconds',
+                      '后退间隔',
+                      resolved.seekBackwardSeconds,
+                      1,
+                      300,
+                    ),
+                    _number(
+                      'seekForwardSeconds',
+                      '前进间隔',
+                      resolved.seekForwardSeconds,
+                      1,
+                      300,
+                    ),
+                  ],
+                  if ((widget.albumId == null ||
+                          widget.runtime.player.current?.albumId ==
+                              widget.albumId) &&
+                      widget.runtime.player.duration > 0 &&
+                      (int.tryParse(_integerDrafts['skipIntroSeconds'] ?? '') ??
+                                  resolved.skipIntroSeconds) +
+                              (int.tryParse(
+                                    _integerDrafts['skipOutroSeconds'] ?? '',
+                                  ) ??
+                                  resolved.skipOutroSeconds) >=
+                          widget.runtime.player.duration)
+                    const Padding(
+                      padding: EdgeInsets.all(16),
+                      child: Text('本集较短，将完整播放。'),
+                    ),
+                ], expandable: !widget.skipOnly),
+              if (!widget.skipOnly && (_segment == 0 || widget.albumId != null))
+                _section('播放方式', [
+                  _toggle('autoNext', '自动播放下一集', resolved.autoNext),
+                  _toggle(
+                    'listenAndDownload',
+                    '默认边听边下',
+                    resolved.listenAndDownload,
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '播放顺序',
+                          style: Theme.of(context).textTheme.titleMedium,
+                        ),
+                        const SizedBox(height: 4),
+                        _sourceLine('loopMode'),
+                        const SizedBox(height: 12),
+                        _PlaybackChoices<String>(
+                          key: const ValueKey('loopModeOptions'),
+                          options: const [
+                            ('off', '顺序播放'),
+                            ('single', '单集循环'),
+                            ('all', '列表循环'),
+                            ('shuffle', '随机播放'),
+                          ],
+                          selected: resolved.loopMode,
+                          onSelected: (value) {
+                            AppLog.instance.trace(
+                              "lib/pages/playback_settings_page.dart::_PlaybackSettingsPageState.build.closure#1.closure#3",
+                            );
+                            if (_busy) return;
+                            _save('loopMode', value);
+                          },
+                        ),
+                      ],
+                    ),
+                  ),
+                ]),
+              if (!widget.skipOnly &&
+                  widget.albumId == null &&
+                  _segment == 1) ...[
+                _section('历史恢复', [
+                  _toggle(
+                    'disableLocalResume',
+                    '禁用本地恢复',
+                    resolved.disableLocalResume,
+                  ),
+                  _toggle(
+                    'disableCloudResume',
+                    '禁用云端恢复',
+                    resolved.disableCloudResume,
+                  ),
+                ]),
+                _section('历史同步', [
+                  Builder(
+                    builder: (context) {
+                      final signedIn = widget.runtime.client.accountAvailable;
+                      return SwitchListTile(
+                        key: const ValueKey('syncHistory'),
+                        title: const Text('上传云端收听进度'),
+                        subtitle: Text(
+                          signedIn ? '仅控制上传，不影响云端恢复' : '登录后可开启，未登录不会上传',
+                        ),
+                        value: resolveSyncHistoryPreference(
+                          _global['syncHistory'],
+                          signedIn: signedIn,
+                        ),
+                        onChanged: _busy ? null : _sync,
+                      );
+                    },
+                  ),
+                  ListTile(
+                    title: const Text('重试进度上传'),
+                    subtitle: _historyResult == null
+                        ? null
+                        : Text(_historyResult!),
+                    trailing: const Icon(Icons.sync),
+                    onTap: _busy ? null : _retryHistory,
+                  ),
+                ]),
+                _section('下载与定时', [
+                  SwitchListTile(
+                    title: const Text('暂停播放时也暂停当前下载'),
+                    value: download['pauseDownloadWithPlayback'] == true,
+                    onChanged: _busy
+                        ? null
+                        : (value) {
+                            AppLog.instance.trace(
+                              "lib/pages/playback_settings_page.dart::_PlaybackSettingsPageState.build.closure#1.closure#4",
+                            );
+                            _downloadOption('pauseDownloadWithPlayback', value);
+                          },
+                  ),
+                  SwitchListTile(
+                    title: const Text('定时结束后继续下载'),
+                    value: download['continueDownloadAfterSleep'] == true,
+                    onChanged: _busy
+                        ? null
+                        : (value) {
+                            AppLog.instance.trace(
+                              "lib/pages/playback_settings_page.dart::_PlaybackSettingsPageState.build.closure#1.closure#5",
+                            );
+                            _downloadOption(
+                              'continueDownloadAfterSleep',
+                              value,
+                            );
+                          },
+                  ),
+                  ListTile(
+                    title: const Text('定时关闭偏好'),
+                    trailing: const Icon(Icons.timer_outlined),
+                    onTap: _busy
+                        ? null
+                        : () {
+                            AppLog.instance.trace(
+                              "lib/pages/playback_settings_page.dart::_PlaybackSettingsPageState.build.closure#1.closure#6",
+                            );
+                            showSleepTimerDialog(
+                              context,
+                              widget.runtime,
+                              startTimer: false,
+                            );
+                          },
+                  ),
+                ]),
+                if (!widget.skipOnly && widget.albumId == null && _segment == 1)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(2, 18, 2, 4),
+                    child: SizedBox(
+                      height: 44,
+                      child: FilledButton(
+                        onPressed: _busy
+                            ? null
+                            : () => Navigator.of(context).maybePop(),
+                        style: FilledButton.styleFrom(
+                          backgroundColor: AppPalette.of(context).accent,
+                          foregroundColor: AppPalette.of(context).onAccent,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(11),
+                          ),
+                          textStyle: const TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        child: const Text('保存并退出'),
+                      ),
+                    ),
+                  ),
+              ],
+            ],
           ),
-        );
-      },
+        ),
+      ),
     );
     return widget.embedded
         ? PopScope(canPop: !_busy, child: content)
@@ -1492,6 +1494,45 @@ class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
             appBar: const AppTopBar(title: '播放设置'),
             body: content,
           );
+  }
+}
+
+class _SegmentPill extends StatelessWidget {
+  const _SegmentPill({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
+    return Material(
+      color: selected ? palette.accentSoft : palette.sunken,
+      borderRadius: BorderRadius.circular(999),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(999),
+        child: Container(
+          height: 30,
+          padding: const EdgeInsets.symmetric(horizontal: 13),
+          alignment: Alignment.center,
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 11,
+              height: 1.2,
+              fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+              color: selected ? palette.accent : palette.textSecondary,
+            ),
+          ),
+        ),
+      ),
+    );
   }
 }
 
@@ -1588,23 +1629,34 @@ Future<void> showSleepTimerDialog(
   AppLog.instance.trace(
     "lib/pages/playback_settings_page.dart::showSleepTimerDialog",
   );
+  final panelHeight = ValueNotifier<double>(420);
   return showLocalPanel<void>(
     context: context,
     title: startTimer ? '定时关闭' : '定时关闭偏好',
-    height: 600,
+    height: 420,
+    heightListenable: panelHeight,
     builder: (_) {
       AppLog.instance.trace(
         "lib/pages/playback_settings_page.dart::showSleepTimerDialog.closure#1",
       );
-      return _SleepTimerPage(runtime: runtime, startTimer: startTimer);
+      return _SleepTimerPage(
+        runtime: runtime,
+        startTimer: startTimer,
+        panelHeight: panelHeight,
+      );
     },
   );
 }
 
 class _SleepTimerPage extends StatefulWidget {
-  const _SleepTimerPage({required this.runtime, required this.startTimer});
+  const _SleepTimerPage({
+    required this.runtime,
+    required this.startTimer,
+    required this.panelHeight,
+  });
   final AppRuntime runtime;
   final bool startTimer;
+  final ValueNotifier<double> panelHeight;
 
   @override
   State<_SleepTimerPage> createState() {
@@ -1620,9 +1672,10 @@ class _SleepTimerPageState extends State<_SleepTimerPage> {
   late final TextEditingController _minutes;
   late final int _storedMinutes;
   late SleepMode _mode;
-  late SleepAction _action;
+  late int _tracks;
   late bool _wait;
   late bool _customMinutes;
+  bool _timerArmed = false;
   bool _saving = false;
   String? _error;
 
@@ -1643,9 +1696,18 @@ class _SleepTimerPageState extends State<_SleepTimerPage> {
     _storedMinutes = request.minutes;
     _minutes = TextEditingController(text: '${request.minutes}');
     _mode = request.mode;
-    _action = request.action;
+    _tracks = request.tracks;
     _wait = request.waitForEnd;
     _customMinutes = ![15, 30, 45, 60].contains(request.minutes);
+    _timerArmed = widget.runtime.player.policy.sleepRequest != null;
+    widget.runtime.addListener(_runtimeChanged);
+  }
+
+  void _runtimeChanged() {
+    final armed = widget.runtime.player.policy.sleepRequest != null;
+    if (mounted && armed != _timerArmed) {
+      setState(() => _timerArmed = armed);
+    }
   }
 
   @override
@@ -1654,8 +1716,88 @@ class _SleepTimerPageState extends State<_SleepTimerPage> {
       "lib/pages/playback_settings_page.dart::_SleepTimerPageState.dispose",
     );
 
+    widget.runtime.removeListener(_runtimeChanged);
     _minutes.dispose();
     super.dispose();
+  }
+
+  /// The dialog used to reserve a tall fixed height, leaving a large empty
+  /// area after the end-action controls were removed. Estimate the visible
+  /// content height and let the sheet shrink to fit the current tab.
+  double _desiredHeight(BuildContext context) {
+    final media = MediaQuery.of(context);
+    final scale = media.textScaler.scale(14) / 14;
+    final narrow = media.size.width < 320;
+    final horizontal = narrow ? 12.0 : 20.0;
+    final panelWidth = math.min(media.size.width, 520.0);
+    final contentWidth = panelWidth - horizontal * 2;
+    final minWidth = 76 * scale;
+    final columns = ((contentWidth + 8) / (minWidth + 8)).floor().clamp(1, 5);
+    final rows = (5 / columns).ceil();
+    final double body;
+    if (_mode == SleepMode.afterDuration) {
+      body =
+          30 * scale +
+          rows * 40 +
+          (rows - 1) * 8 +
+          (_customMinutes ? 104 : 0) +
+          4 +
+          44;
+    } else {
+      body = 16 * scale + 8 + 5 * 42;
+    }
+    final banner = _timerArmed ? 76.0 : 0.0;
+    // Header 52 + footer 59 + content vertical padding 24 + tabs 40 + gap 16.
+    final total = 191 + banner + body;
+    return (total + 12).clamp(320.0, 640.0);
+  }
+
+  String _countdown(Duration duration) {
+    final seconds = duration.inSeconds.clamp(0, 86400);
+    final h = seconds ~/ 3600;
+    final m = (seconds % 3600) ~/ 60;
+    final s = seconds % 60;
+    String two(int v) => v.toString().padLeft(2, '0');
+    return h > 0 ? '$h:${two(m)}:${two(s)}' : '${two(m)}:${two(s)}';
+  }
+
+  /// Estimates the time left for the armed timer. For per-track timers this
+  /// sums the remaining time of the current track and the following tracks
+  /// selected by the user (1–5).
+  String? _sleepCountdown() {
+    final remaining = widget.runtime.player.sleepRemaining;
+    return remaining == null ? null : _countdown(remaining);
+  }
+
+  Future<void> _cancelTimer() async {
+    AppLog.instance.trace(
+      "lib/pages/playback_settings_page.dart::_SleepTimerPageState._cancelTimer",
+    );
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+    try {
+      widget.runtime.player.cancelSleep();
+      widget.runtime.changed();
+      if (mounted) Navigator.pop(context);
+    } catch (error, stack) {
+      if (!AppLog.instance.errorWasRecorded(error)) {
+        AppLog.instance.write(
+          AppLogLevel.error,
+          'settings',
+          'Cancelling sleep timer failed',
+          error: error,
+          stackTrace: stack,
+        );
+      }
+      if (mounted) {
+        setState(() {
+          _saving = false;
+          _error = '取消失败，请重试';
+        });
+      }
+    }
   }
 
   Future<void> _save() {
@@ -1680,7 +1822,7 @@ class _SleepTimerPageState extends State<_SleepTimerPage> {
         final enteredMinutes = int.tryParse(_minutes.text);
         final request = SleepRequest(
           mode: _mode,
-          action: _action,
+          action: SleepAction.pause,
           minutes:
               enteredMinutes != null &&
                   enteredMinutes >= 1 &&
@@ -1688,6 +1830,7 @@ class _SleepTimerPageState extends State<_SleepTimerPage> {
               ? enteredMinutes
               : _storedMinutes,
           waitForEnd: _wait,
+          tracks: _tracks,
         );
         await widget.runtime.storage.transaction((state) {
           AppLog.instance.trace(
@@ -1725,11 +1868,152 @@ class _SleepTimerPageState extends State<_SleepTimerPage> {
     });
   }
 
+  Widget _tabSwitch(AppPalette palette) {
+    Widget tab(SleepMode mode, String label) {
+      final selected = _mode == mode;
+      return Expanded(
+        child: InkWell(
+          key: ValueKey('sleepTab:${mode.name}'),
+          borderRadius: BorderRadius.circular(9),
+          onTap: _saving
+              ? null
+              : () {
+                  AppLog.instance.trace(
+                    "lib/pages/playback_settings_page.dart::_SleepTimerPageState._tabSwitch.tap",
+                  );
+                  setState(() => _mode = mode);
+                },
+          child: AnimatedContainer(
+            duration: MediaQuery.disableAnimationsOf(context)
+                ? Duration.zero
+                : const Duration(milliseconds: 160),
+            curve: Curves.easeOutCubic,
+            height: 36,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: selected ? palette.raised : Colors.transparent,
+              borderRadius: BorderRadius.circular(9),
+              border: Border.all(
+                color: selected ? palette.hairlineStrong : Colors.transparent,
+              ),
+            ),
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 13,
+                height: 1.2,
+                fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                color: selected ? palette.accent : palette.textSecondary,
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Container(
+      height: 42,
+      padding: const EdgeInsets.all(3),
+      decoration: BoxDecoration(
+        color: palette.sunken,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Row(
+        children: [
+          tab(SleepMode.afterDuration, '按时长设置'),
+          const SizedBox(width: 3),
+          tab(SleepMode.endOfTrack, '按集设置'),
+        ],
+      ),
+    );
+  }
+
+  Widget _perTrackOptions(AppPalette palette) {
+    const labels = ['播完当前声音', '播完 2 集声音', '播完 3 集声音', '播完 4 集声音', '播完 5 集声音'];
+    return Container(
+      decoration: BoxDecoration(
+        color: palette.sunken,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        children: [
+          for (var i = 0; i < labels.length; i++) ...[
+            if (i > 0)
+              Divider(height: 1, thickness: 1, color: palette.hairline),
+            InkWell(
+              key: ValueKey('sleepTracks:${i + 1}'),
+              onTap: _saving
+                  ? null
+                  : () {
+                      AppLog.instance.trace(
+                        "lib/pages/playback_settings_page.dart::_SleepTimerPageState._perTrackOptions.tap",
+                      );
+                      setState(() => _tracks = i + 1);
+                    },
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 10,
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        labels[i],
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 14,
+                          height: 1.3,
+                          fontWeight: _tracks == i + 1
+                              ? FontWeight.w600
+                              : FontWeight.w500,
+                          color: _tracks == i + 1
+                              ? palette.accent
+                              : palette.textPrimary,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Icon(
+                      _tracks == i + 1
+                          ? Icons.radio_button_checked_rounded
+                          : Icons.radio_button_unchecked_rounded,
+                      size: 20,
+                      color: _tracks == i + 1
+                          ? palette.accent
+                          : palette.textFaint,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     AppLog.instance.trace(
       "lib/pages/playback_settings_page.dart::_SleepTimerPageState.build",
     );
+    final palette = AppPalette.of(context);
+    final theme = Theme.of(context);
+    final desiredHeight = _desiredHeight(context);
+    if ((widget.panelHeight.value - desiredHeight).abs() > 0.5) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && (widget.panelHeight.value - desiredHeight).abs() > 0.5) {
+          widget.panelHeight.value = desiredHeight;
+        }
+      });
+    }
+    final narrow = MediaQuery.sizeOf(context).width < 320;
+    final horizontal = narrow ? 12.0 : 20.0;
     return PopScope(
       canPop: !_saving,
       child: SafeArea(
@@ -1739,201 +2023,369 @@ class _SleepTimerPageState extends State<_SleepTimerPage> {
             constraints: const BoxConstraints(maxWidth: 520),
             child: Form(
               key: _form,
-              child: ListView(
-                padding: EdgeInsets.all(
-                  MediaQuery.sizeOf(context).width < 320 ? 8 : 24,
-                ),
+              child: Column(
                 children: [
-                  if (_error != null)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 16),
-                      child: Text(
-                        _error!,
-                        style: TextStyle(
-                          color: Theme.of(context).colorScheme.error,
-                        ),
+                  Expanded(
+                    child: ListView(
+                      padding: EdgeInsets.fromLTRB(
+                        horizontal,
+                        12,
+                        horizontal,
+                        12,
                       ),
-                    ),
-                  Text('结束时间', style: Theme.of(context).textTheme.titleMedium),
-                  const SizedBox(height: 12),
-                  _PlaybackChoices<SleepMode>(
-                    key: const ValueKey('sleepModeOptions'),
-                    options: const [
-                      (SleepMode.afterDuration, '倒计时'),
-                      (SleepMode.endOfTrack, '本集结束'),
-                    ],
-                    selected: _mode,
-                    onSelected: _saving
-                        ? null
-                        : (value) {
-                            AppLog.instance.trace(
-                              "lib/pages/playback_settings_page.dart::_SleepTimerPageState.build.closure#1",
-                            );
-                            setState(() {
-                              AppLog.instance.trace(
-                                "lib/pages/playback_settings_page.dart::_SleepTimerPageState.build.closure#1.closure#1",
-                              );
-                              _mode = value;
-                            });
-                          },
-                  ),
-                  const SizedBox(height: 20),
-                  AnimatedSize(
-                    duration: MediaQuery.disableAnimationsOf(context)
-                        ? Duration.zero
-                        : const Duration(milliseconds: 220),
-                    curve: Curves.easeOutCubic,
-                    alignment: Alignment.topCenter,
-                    child: _mode != SleepMode.afterDuration
-                        ? const SizedBox(width: double.infinity)
-                        : Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                '时长（分钟）',
-                                style: Theme.of(context).textTheme.titleMedium,
-                              ),
-                              const SizedBox(height: 12),
-                              _PlaybackChoices<int?>(
-                                key: const ValueKey('sleepDurationOptions'),
-                                options: const [
-                                  (15, '15'),
-                                  (30, '30'),
-                                  (45, '45'),
-                                  (60, '60'),
-                                  (null, '自定义'),
-                                ],
-                                selected: _customMinutes
-                                    ? null
-                                    : int.tryParse(_minutes.text),
-                                minimumWidth: 76,
-                                onSelected: _saving
-                                    ? null
-                                    : (value) {
-                                        AppLog.instance.trace(
-                                          "lib/pages/playback_settings_page.dart::_SleepTimerPageState.build.closure#2",
-                                        );
-                                        setState(() {
-                                          AppLog.instance.trace(
-                                            "lib/pages/playback_settings_page.dart::_SleepTimerPageState.build.closure#2.closure#1",
-                                          );
-
-                                          _customMinutes = value == null;
-                                          if (value != null)
-                                            _minutes.text = '$value';
-                                        });
-                                      },
-                              ),
-                              AnimatedSize(
-                                duration:
-                                    MediaQuery.disableAnimationsOf(context)
-                                    ? Duration.zero
-                                    : const Duration(milliseconds: 180),
-                                curve: Curves.easeOutCubic,
-                                alignment: Alignment.topCenter,
-                                child: !_customMinutes
-                                    ? const SizedBox(width: double.infinity)
-                                    : Padding(
-                                        padding: const EdgeInsets.only(top: 16),
-                                        child: TextFormField(
-                                          key: const ValueKey('sleepMinutes'),
-                                          controller: _minutes,
-                                          enabled: !_saving,
-                                          decoration: const InputDecoration(
-                                            labelText: '自定义分钟（1–1440）',
-                                          ),
-                                          keyboardType: TextInputType.number,
-                                          validator: (text) {
-                                            AppLog.instance.trace(
-                                              "lib/pages/playback_settings_page.dart::_SleepTimerPageState.build.closure#3",
-                                            );
-
-                                            final n = int.tryParse(text ?? '');
-                                            return n == null ||
-                                                    n < 1 ||
-                                                    n > 1440
-                                                ? '请输入 1–1440 分钟'
-                                                : null;
-                                          },
-                                        ),
-                                      ),
-                              ),
-                              const SizedBox(height: 8),
-                              CheckboxListTile(
-                                contentPadding: EdgeInsets.zero,
-                                title: const Text('到时等待本集结束'),
-                                value: _wait,
-                                onChanged: _saving
-                                    ? null
-                                    : (value) {
-                                        AppLog.instance.trace(
-                                          "lib/pages/playback_settings_page.dart::_SleepTimerPageState.build.closure#4",
-                                        );
-
-                                        setState(() {
-                                          AppLog.instance.trace(
-                                            "lib/pages/playback_settings_page.dart::_SleepTimerPageState.build.closure#4.closure#1",
-                                          );
-                                          _wait = value == true;
-                                        });
-                                      },
-                              ),
-                              const SizedBox(height: 20),
-                            ],
+                      children: [
+                        if (_error != null)
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 12),
+                            child: Text(
+                              _error!,
+                              style: TextStyle(color: theme.colorScheme.error),
+                            ),
                           ),
-                  ),
-                  Text('结束动作', style: Theme.of(context).textTheme.titleMedium),
-                  const SizedBox(height: 12),
-                  _PlaybackChoices<SleepAction>(
-                    key: const ValueKey('sleepActionOptions'),
-                    options: const [
-                      (SleepAction.pause, '暂停播放'),
-                      (SleepAction.exit, '保存并退出'),
-                    ],
-                    selected: _action,
-                    onSelected: _saving
-                        ? null
-                        : (value) {
-                            AppLog.instance.trace(
-                              "lib/pages/playback_settings_page.dart::_SleepTimerPageState.build.closure#5",
+                        // 已经开着定时时：先把剩余时间摆在最上面，并给一个
+                        // 「取消定时」——否则用户只能等到点，没法撤。
+                        ListenableBuilder(
+                          listenable: widget.runtime,
+                          builder: (context, _) {
+                            final policy = widget.runtime.player.policy;
+                            final request = policy.sleepRequest;
+                            if (request == null)
+                              return const SizedBox(width: double.infinity);
+                            final countdown = _sleepCountdown();
+                            final left = policy.sleepTracksRemaining;
+                            final label = policy.sleepWaitingForEnd
+                                ? '本集结束后暂停'
+                                : countdown != null
+                                ? request.mode == SleepMode.endOfTrack &&
+                                          left > 1
+                                      ? '剩余 $left 集 · $countdown'
+                                      : '剩余 $countdown'
+                                : request.mode == SleepMode.endOfTrack
+                                ? (left > 1 ? '剩余 $left 集' : '本集结束后')
+                                : '剩余';
+                            return Padding(
+                              padding: const EdgeInsets.only(bottom: 14),
+                              child: Container(
+                                padding: const EdgeInsets.fromLTRB(
+                                  14,
+                                  10,
+                                  8,
+                                  10,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: palette.accentSoft,
+                                  borderRadius: BorderRadius.circular(
+                                    AppMetric.radiusCard,
+                                  ),
+                                ),
+                                child: Row(
+                                  children: [
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Text(
+                                            '定时已开启',
+                                            style: TextStyle(
+                                              fontSize: 12.5,
+                                              fontWeight: FontWeight.w600,
+                                              color: palette.accent,
+                                            ),
+                                          ),
+                                          const SizedBox(height: 2),
+                                          Text(
+                                            label,
+                                            style: TextStyle(
+                                              fontSize: 10.5,
+                                              height: 1.4,
+                                              color: palette.textSecondary,
+                                              fontFeatures: const [
+                                                FontFeature.tabularFigures(),
+                                              ],
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    TextButton(
+                                      key: const ValueKey('cancelSleep'),
+                                      onPressed: _saving ? null : _cancelTimer,
+                                      child: const Text('取消定时'),
+                                    ),
+                                  ],
+                                ),
+                              ),
                             );
-                            setState(() {
-                              AppLog.instance.trace(
-                                "lib/pages/playback_settings_page.dart::_SleepTimerPageState.build.closure#5.closure#1",
-                              );
-                              _action = value;
-                            });
                           },
-                  ),
-                  const SizedBox(height: 28),
-                  OverflowBar(
-                    alignment: MainAxisAlignment.end,
-                    spacing: 8,
-                    overflowSpacing: 8,
-                    children: [
-                      TextButton(
-                        onPressed: _saving
-                            ? null
-                            : () {
-                                AppLog.instance.trace(
-                                  "lib/pages/playback_settings_page.dart::_SleepTimerPageState.build.closure#6",
-                                );
-                                Navigator.pop(context);
-                              },
-                        child: const Text('取消'),
-                      ),
-                      FilledButton(
-                        key: const ValueKey('saveSleep'),
-                        onPressed: _saving ? null : _save,
-                        child: Text(
-                          _saving
-                              ? '正在保存'
-                              : widget.startTimer
-                              ? '开始定时'
-                              : '保存偏好',
                         ),
-                      ),
-                    ],
+                        _tabSwitch(palette),
+                        const SizedBox(height: 16),
+                        AnimatedSize(
+                          duration: MediaQuery.disableAnimationsOf(context)
+                              ? Duration.zero
+                              : const Duration(milliseconds: 200),
+                          curve: Curves.easeOutCubic,
+                          alignment: Alignment.topCenter,
+                          child: _mode == SleepMode.afterDuration
+                              ? Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      '时长（分钟）',
+                                      style: theme.textTheme.titleMedium,
+                                    ),
+                                    const SizedBox(height: 10),
+                                    _PlaybackChoices<int?>(
+                                      key: const ValueKey(
+                                        'sleepDurationOptions',
+                                      ),
+                                      options: const [
+                                        (15, '15'),
+                                        (30, '30'),
+                                        (45, '45'),
+                                        (60, '60'),
+                                        (null, '自定义'),
+                                      ],
+                                      selected: _customMinutes
+                                          ? null
+                                          : int.tryParse(_minutes.text),
+                                      minimumWidth: 76,
+                                      onSelected: _saving
+                                          ? null
+                                          : (value) {
+                                              AppLog.instance.trace(
+                                                "lib/pages/playback_settings_page.dart::_SleepTimerPageState.build.closure#2",
+                                              );
+                                              setState(() {
+                                                _customMinutes = value == null;
+                                                if (value != null)
+                                                  _minutes.text = '$value';
+                                              });
+                                            },
+                                    ),
+                                    AnimatedSize(
+                                      duration:
+                                          MediaQuery.disableAnimationsOf(
+                                            context,
+                                          )
+                                          ? Duration.zero
+                                          : const Duration(milliseconds: 180),
+                                      curve: Curves.easeOutCubic,
+                                      alignment: Alignment.topCenter,
+                                      child: !_customMinutes
+                                          ? const SizedBox(
+                                              width: double.infinity,
+                                            )
+                                          : Padding(
+                                              padding: const EdgeInsets.only(
+                                                top: 14,
+                                              ),
+                                              child: Column(
+                                                crossAxisAlignment:
+                                                    CrossAxisAlignment.start,
+                                                children: [
+                                                  Text(
+                                                    '自定义分钟（1–1440）',
+                                                    style: theme
+                                                        .textTheme
+                                                        .titleMedium,
+                                                  ),
+                                                  const SizedBox(height: 8),
+                                                  TextFormField(
+                                                    key: const ValueKey(
+                                                      'sleepMinutes',
+                                                    ),
+                                                    controller: _minutes,
+                                                    enabled: !_saving,
+                                                    keyboardType:
+                                                        TextInputType.number,
+                                                    textAlignVertical:
+                                                        TextAlignVertical
+                                                            .center,
+                                                    style: TextStyle(
+                                                      fontSize: 14,
+                                                      height: 1.2,
+                                                      color:
+                                                          palette.textPrimary,
+                                                      fontFeatures: const [
+                                                        FontFeature.tabularFigures(),
+                                                      ],
+                                                    ),
+                                                    decoration: InputDecoration(
+                                                      isDense: true,
+                                                      hintText: '1–1440',
+                                                      hintStyle: TextStyle(
+                                                        fontSize: 14,
+                                                        height: 1.2,
+                                                        color:
+                                                            palette.textFaint,
+                                                      ),
+                                                      filled: true,
+                                                      fillColor: palette.sunken,
+                                                      contentPadding:
+                                                          const EdgeInsets.symmetric(
+                                                            horizontal: 14,
+                                                            vertical: 14,
+                                                          ),
+                                                      border: OutlineInputBorder(
+                                                        borderRadius:
+                                                            BorderRadius.circular(
+                                                              12,
+                                                            ),
+                                                        borderSide:
+                                                            BorderSide.none,
+                                                      ),
+                                                      enabledBorder:
+                                                          OutlineInputBorder(
+                                                            borderRadius:
+                                                                BorderRadius.circular(
+                                                                  12,
+                                                                ),
+                                                            borderSide:
+                                                                BorderSide.none,
+                                                          ),
+                                                      focusedBorder:
+                                                          OutlineInputBorder(
+                                                            borderRadius:
+                                                                BorderRadius.circular(
+                                                                  12,
+                                                                ),
+                                                            borderSide:
+                                                                BorderSide(
+                                                                  color: palette
+                                                                      .accent
+                                                                      .withValues(
+                                                                        alpha:
+                                                                            .55,
+                                                                      ),
+                                                                ),
+                                                          ),
+                                                      errorBorder: OutlineInputBorder(
+                                                        borderRadius:
+                                                            BorderRadius.circular(
+                                                              12,
+                                                            ),
+                                                        borderSide: BorderSide(
+                                                          color: theme
+                                                              .colorScheme
+                                                              .error,
+                                                        ),
+                                                      ),
+                                                      focusedErrorBorder:
+                                                          OutlineInputBorder(
+                                                            borderRadius:
+                                                                BorderRadius.circular(
+                                                                  12,
+                                                                ),
+                                                            borderSide:
+                                                                BorderSide(
+                                                                  color: theme
+                                                                      .colorScheme
+                                                                      .error,
+                                                                ),
+                                                          ),
+                                                    ),
+                                                    validator: (text) {
+                                                      AppLog.instance.trace(
+                                                        "lib/pages/playback_settings_page.dart::_SleepTimerPageState.build.closure#3",
+                                                      );
+
+                                                      final n = int.tryParse(
+                                                        text ?? '',
+                                                      );
+                                                      return n == null ||
+                                                              n < 1 ||
+                                                              n > 1440
+                                                          ? '请输入 1–1440 分钟'
+                                                          : null;
+                                                    },
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                    ),
+                                    const SizedBox(height: 4),
+                                    CheckboxListTile(
+                                      contentPadding: EdgeInsets.zero,
+                                      dense: true,
+                                      visualDensity: VisualDensity.compact,
+                                      title: const Text('到时等待本集结束'),
+                                      value: _wait,
+                                      onChanged: _saving
+                                          ? null
+                                          : (value) {
+                                              AppLog.instance.trace(
+                                                "lib/pages/playback_settings_page.dart::_SleepTimerPageState.build.closure#4",
+                                              );
+
+                                              setState(() {
+                                                _wait = value == true;
+                                              });
+                                            },
+                                    ),
+                                  ],
+                                )
+                              : Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      '播完所选的声音后自动暂停',
+                                      style: TextStyle(
+                                        fontSize: 11.5,
+                                        height: 1.4,
+                                        color: palette.textFaint,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 8),
+                                    _perTrackOptions(palette),
+                                  ],
+                                ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Container(
+                    decoration: BoxDecoration(
+                      border: Border(top: BorderSide(color: palette.hairline)),
+                    ),
+                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 10),
+                    child: OverflowBar(
+                      alignment: MainAxisAlignment.end,
+                      spacing: 8,
+                      overflowSpacing: 8,
+                      children: [
+                        if (widget.runtime.player.policy.sleepRequest != null)
+                          TextButton(
+                            key: const ValueKey('cancelSleepBottom'),
+                            onPressed: _saving ? null : _cancelTimer,
+                            child: const Text('取消定时'),
+                          ),
+                        TextButton(
+                          onPressed: _saving
+                              ? null
+                              : () {
+                                  AppLog.instance.trace(
+                                    "lib/pages/playback_settings_page.dart::_SleepTimerPageState.build.closure#6",
+                                  );
+                                  Navigator.pop(context);
+                                },
+                          child: const Text('取消'),
+                        ),
+                        FilledButton(
+                          key: const ValueKey('saveSleep'),
+                          onPressed: _saving ? null : _save,
+                          child: Text(
+                            _saving
+                                ? '正在保存'
+                                : widget.startTimer
+                                ? '开始定时'
+                                : '保存偏好',
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ],
               ),

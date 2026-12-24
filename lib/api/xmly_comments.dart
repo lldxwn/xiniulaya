@@ -175,6 +175,8 @@ class AlbumReviewPage {
       );
       if (raw is! Map) throw XmlyComments._invalid;
       final review = AlbumReview.fromApi(xmlyMap(raw));
+      // 服务端会返回正文为空的已折叠/审核中条目，直接跳过避免出现空白灰框。
+      if (review.content.trim().isEmpty) return;
       if (ids.add(review.id)) comments.add(review);
     }
 
@@ -228,6 +230,32 @@ class AlbumReviewPage {
       notRecommendedRatio;
   final String recommendationLabel;
   final int? recommendationCount;
+
+  /// 第 2 页起接口不再返回评价概要与全部评论数，沿用首页概要。
+  AlbumReviewPage withOverview(AlbumReviewPage overview) {
+    AppLog.instance.trace(
+      'lib/api/xmly_comments.dart::AlbumReviewPage.withOverview',
+    );
+    return AlbumReviewPage(
+      comments: comments,
+      page: page,
+      pageSize: pageSize,
+      maxPageId: maxPageId,
+      total: total,
+      albumScore: albumScore ?? overview.albumScore,
+      allCommentsCount: allCommentsCount ?? overview.allCommentsCount,
+      albumValidScoreNum: albumValidScoreNum ?? overview.albumValidScoreNum,
+      recommendationScore: recommendationScore ?? overview.recommendationScore,
+      recommendationLabel: recommendationLabel.isNotEmpty
+          ? recommendationLabel
+          : overview.recommendationLabel,
+      recommendationCount: recommendationCount ?? overview.recommendationCount,
+      recommendedRatio: recommendedRatio ?? overview.recommendedRatio,
+      neutralRatio: neutralRatio ?? overview.neutralRatio,
+      notRecommendedRatio: notRecommendedRatio ?? overview.notRecommendedRatio,
+    );
+  }
+
   bool get hasMore {
     AppLog.instance.trace(
       'lib/api/xmly_comments.dart::AlbumReviewPage.hasMore.get',
@@ -425,11 +453,12 @@ class XmlyComments {
     final list = data['list'];
     // A page past the current maxPageId is returned with the requested pageId
     // and an empty list. Preserve those bounds rather than inventing a page.
+    // 热门专辑首页会额外附带精选评论，返回条数可能大于 pageSize，
+    // 不应因此判定整页数据无效。
     if (pageId != page ||
         size < 1 ||
         size > requestedSize ||
         list is! List ||
-        list.length > size ||
         (pages > 0 && page > pages && list.isNotEmpty)) {
       throw XmlyException(
         'invalid_comments',
@@ -466,7 +495,7 @@ class XmlyComments {
     final response = await client.request(
       'GET',
       XmlyClient.mobile,
-      '/album-comment-mobile/album/comment/list/query/${DateTime.now().millisecondsSinceEpoch}',
+      '/album-comment-mobile/web/album/comment/list/query/${DateTime.now().millisecondsSinceEpoch}',
       query: {
         'albumId': xmlyIdentifier(albumId),
         'pageId': page,
@@ -648,7 +677,8 @@ class XmlyComments {
         reason = 'list_type';
         throw _invalid;
       }
-      if (raw.length > 20) {
+      // 新发表或置顶的评论可能让第一页略多于 20 条；只拦明显异常的超长列表。
+      if (raw.length > 50) {
         reason = 'list_too_long';
         throw _invalid;
       }
@@ -662,10 +692,12 @@ class XmlyComments {
         reason = value is Map ? 'row_id_invalid' : 'row_type';
         final row = xmlyMap(value);
         final id = xmlyIdentifier('${row['id'] ?? ''}');
-        duplicateId = !ids.add(id);
-        if (duplicateId) {
-          reason = 'row_id_duplicate';
-          throw _invalid;
+        // 置顶评论或刷新边界可能重复出现同一条，跳过即可，不必让整页失败。
+        if (!ids.add(id)) {
+          AppLog.instance.trace(
+            'lib/api/xmly_comments.dart::XmlyComments.load.duplicate',
+          );
+          continue;
         }
         if (row['content'] is! String) {
           reason = 'row_content_type';

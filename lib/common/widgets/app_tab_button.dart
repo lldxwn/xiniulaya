@@ -101,9 +101,7 @@ class AppTabButton extends StatelessWidget {
                         height: 2,
                         width: selected ? 24 : 8,
                         decoration: BoxDecoration(
-                          color: selected
-                              ? palette.accent
-                              : Colors.transparent,
+                          color: selected ? palette.accent : Colors.transparent,
                           borderRadius: BorderRadius.circular(1),
                         ),
                       ),

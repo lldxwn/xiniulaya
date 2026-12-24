@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
 
+import "../services/album_title_store.dart";
 import "../services/app_log.dart";
 
 const int xmlyAlbumPageSize = 200;
@@ -75,6 +76,17 @@ bool? _flag(Object? value) {
   return value is bool ? value : null;
 }
 
+String _anchorNickname(Map<String, dynamic> value) {
+  AppLog.instance.trace('lib/models/xmly_models.dart::_anchorNickname');
+  final nickname = _text(value['nickname']).trim();
+  if (nickname.isNotEmpty) return nickname;
+  final user = xmlyMap(value['userInfo']);
+  final uid = xmlyPositive(value['uid']);
+  return uid != null && uid == xmlyPositive(user['uid'])
+      ? _text(user['nickname']).trim()
+      : '';
+}
+
 Map<String, dynamic> _publicRaw(Map<String, dynamic> raw) {
   AppLog.instance.trace("lib/models/xmly_models.dart::_publicRaw");
 
@@ -108,9 +120,13 @@ Map<String, dynamic> _publicRaw(Map<String, dynamic> raw) {
     'coverMiddle',
     'coverSmall',
     'cover_path',
+    'coverOrigin',
     'album_cover_path',
     'cover_url',
     'albumImage',
+    'album_cover_large',
+    'album_cover_middle',
+    'album_cover_small',
     'tracks',
     'totalCount',
     'isRecordDesc',
@@ -138,13 +154,8 @@ Map<String, dynamic> _publicRaw(Map<String, dynamic> raw) {
       result['avatarPath'] = avatar.toString();
     }
   }
-  final nickname = raw['userInfo'] is Map
-      ? (raw['userInfo'] as Map)['nickname']
-      : null;
-  if (nickname is String)
-    result['userInfo'] = Map<String, dynamic>.unmodifiable({
-      'nickname': nickname,
-    });
+  final nickname = _anchorNickname(raw);
+  if (nickname.isNotEmpty) result['nickname'] = nickname;
   return result;
 }
 
@@ -152,6 +163,7 @@ Uri? _cover(Map<String, dynamic> raw) {
   AppLog.instance.trace("lib/models/xmly_models.dart::_cover");
 
   for (final key in [
+    'coverOrigin',
     'coverLarge',
     'coverMiddle',
     'coverSmall',
@@ -176,6 +188,41 @@ Uri? _cover(Map<String, dynamic> raw) {
           : uri;
     }
   }
+  return null;
+}
+
+/// Album artwork carried separately from the episode artwork.
+/// Ximalaya CDN thumbnails carry a `!op_type=...` suffix in the path. Stripping
+/// it returns the original upload, which is what the official app uses for
+/// large artwork (album info's coverLarge is only 290px).
+Uri xmlyOriginalCover(Uri uri) {
+  AppLog.instance.trace("lib/models/xmly_models.dart::xmlyOriginalCover");
+  if (uri.host != 'xmcdn.com' && !uri.host.endsWith('.xmcdn.com')) return uri;
+  final path = uri.path;
+  final cut = path.indexOf('!');
+  if (cut <= 0) return uri;
+  return uri.replace(path: path.substring(0, cut));
+}
+
+Uri? _albumCover(Map<String, dynamic> raw) {
+  for (final key in const [
+    'album_cover_large',
+    'album_cover_middle',
+    'album_cover_small',
+    'album_cover_path',
+    'albumCoverPath',
+    'album_cover_url',
+    'albumCoverUrl',
+    'albumImage',
+  ]) {
+    final value = raw[key];
+    if (value is String && value.isNotEmpty) {
+      final resolved = _cover({key: value});
+      if (resolved != null) return resolved;
+    }
+  }
+  final info = raw['albumInfo'];
+  if (info is Map) return _cover(xmlyMap(info));
   return null;
 }
 
@@ -336,30 +383,35 @@ class Album {
 
   factory Album.fromApi(Map<String, dynamic> value) {
     AppLog.instance.trace("lib/models/xmly_models.dart::Album.factory:fromApi");
-    return Album(
+    final album = Album(
       id: _text(value['albumId'] ?? value['id']),
       title: _text(value['title']),
-      artist: _text(
-        value['nickname'] ?? xmlyMap(value['userInfo'])['nickname'],
-      ),
+      artist: _anchorNickname(value),
       intro: _text(value['intro']),
       coverUrl: _cover(value),
       total: _count(value['tracks'] ?? value['totalCount'] ?? value['total']),
       raw: value,
     );
+    if (album.id.isNotEmpty && album.title.isNotEmpty) {
+      AlbumTitleStore.instance.remember(album.id, album.title);
+    }
+    return album;
   }
   factory Album.fromJson(Map<String, dynamic> value) {
     AppLog.instance.trace(
       "lib/models/xmly_models.dart::Album.factory:fromJson",
     );
+    final raw = xmlyMap(value['raw']);
+    final anchored = _anchorNickname(raw);
     return Album(
       id: _text(value['id']),
       title: _text(value['title']),
-      artist: _text(value['artist']),
+      // 旧版本缓存里可能只有顶层 artist，没有 raw 里的昵称，读取时回退兼容。
+      artist: anchored.isEmpty ? _text(value['artist']) : anchored,
       intro: _text(value['intro']),
       coverUrl: _cover(value),
       total: _count(value['total']),
-      raw: xmlyMap(value['raw']),
+      raw: raw,
     );
   }
   Map<String, dynamic> toJson() {
@@ -382,6 +434,7 @@ class Track {
   final int? orderNo, episode;
   final bool? isPaid, isAuthorized;
   final Uri? coverUrl;
+  final Uri? albumCoverUrl;
   final Map<String, dynamic> raw;
   Track({
     required String id,
@@ -395,11 +448,15 @@ class Track {
     this.isPaid,
     this.isAuthorized,
     this.coverUrl,
+    Uri? albumCoverUrl,
     this.intro = '',
     Map<String, dynamic> raw = const {},
   }) : id = 'xmly:${xmlyIdentifier(id)}',
        albumId = albumId.isEmpty ? '' : xmlyIdentifier(albumId),
        duration = duration.isFinite && duration >= 0 ? duration : 0,
+       albumCoverUrl = albumCoverUrl == null
+           ? null
+           : xmlyOriginalCover(albumCoverUrl),
        raw = Map.unmodifiable(_publicRaw(raw)) {
     AppLog.instance.trace("lib/models/xmly_models.dart::Track.new");
   }
@@ -407,6 +464,26 @@ class Track {
     AppLog.instance.trace("lib/models/xmly_models.dart::Track.number.get");
     return id.substring(5);
   }
+
+  /// Playback surfaces show album artwork; episode art is only a fallback.
+  Uri? get displayCoverUrl => albumCoverUrl ?? coverUrl;
+
+  Track withAlbumCover(Uri url) => Track(
+    id: number,
+    title: title,
+    artist: artist,
+    album: album,
+    albumId: albumId,
+    duration: duration,
+    orderNo: orderNo,
+    episode: episode,
+    isPaid: isPaid,
+    isAuthorized: isAuthorized,
+    coverUrl: coverUrl,
+    albumCoverUrl: url,
+    intro: intro,
+    raw: raw,
+  );
 
   int? get likes {
     AppLog.instance.trace("lib/models/xmly_models.dart::Track.likes.get");
@@ -432,16 +509,14 @@ class Track {
     final playtimes = value['playtimes'] ?? value['count_play'];
     final createdAt = value['createdAt'] ?? value['created_at'];
     final authorized = _flag(value['isAuthorized'] ?? value['is_authorized']);
+    final nickname = _anchorNickname(value);
+    final artist = nickname.isEmpty ? album?.artist ?? '' : nickname;
     // A validated catalogue position defines playback order. Preserve provider
     // ordinal fields in raw, where they cannot override that page position.
-    return Track(
+    final track = Track(
       id: _text(value['trackId'] ?? value['id']),
       title: _text(value['title']),
-      artist: _text(
-        value['nickname'] ??
-            xmlyMap(value['userInfo'])['nickname'] ??
-            album?.artist,
-      ),
+      artist: artist,
       album: _text(value['album_title'] ?? value['albumTitle'] ?? album?.title),
       albumId: _text(value['album_id'] ?? value['albumId'] ?? album?.id),
       duration: duration is num ? duration.toDouble() : 0,
@@ -453,9 +528,11 @@ class Track {
       isPaid: _flag(value['is_paid'] ?? value['isPaid']),
       isAuthorized: authorized,
       coverUrl: _cover(value) ?? album?.coverUrl,
+      albumCoverUrl: album?.coverUrl ?? _albumCover(value),
       intro: _text(value['intro']),
       raw: {
         ...value,
+        'nickname': artist,
         if (value['isAuthorized'] == null && authorized != null)
           'isAuthorized': authorized,
         if (value['play'] == null && playtimes is int && playtimes >= 0)
@@ -465,15 +542,21 @@ class Track {
         if (position != null) 'officialPosition': position,
       },
     );
+    if (track.albumId.isNotEmpty && track.album.isNotEmpty) {
+      AlbumTitleStore.instance.remember(track.albumId, track.album);
+    }
+    return track;
   }
   factory Track.fromJson(Map<String, dynamic> value) {
     AppLog.instance.trace(
       "lib/models/xmly_models.dart::Track.factory:fromJson",
     );
+    final raw = xmlyMap(value['raw']);
+    final anchored = _anchorNickname(raw);
     return Track(
       id: _text(value['id']),
       title: _text(value['title']),
-      artist: _text(value['artist']),
+      artist: anchored.isEmpty ? _text(value['artist']) : anchored,
       album: _text(value['album']),
       albumId: _text(value['album_id']),
       duration: value['duration'] is num
@@ -484,8 +567,9 @@ class Track {
       isPaid: _flag(value['is_paid']),
       isAuthorized: _flag(value['is_authorized']),
       coverUrl: _cover(value),
+      albumCoverUrl: _cover({'cover_url': value['album_cover_url']}),
       intro: _text(value['intro']),
-      raw: xmlyMap(value['raw']),
+      raw: raw,
     );
   }
   Map<String, dynamic> toJson() {
@@ -502,6 +586,7 @@ class Track {
       'is_paid': isPaid,
       'is_authorized': isAuthorized,
       'cover_url': coverUrl?.toString(),
+      'album_cover_url': albumCoverUrl?.toString(),
       'intro': intro,
       'raw': raw,
     };

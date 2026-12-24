@@ -32,7 +32,6 @@ class AlbumSimilarSection extends StatefulWidget {
 }
 
 class _AlbumSimilarSectionState extends State<AlbumSimilarSection> {
-  final _anchorScroll = ScrollController();
   AlbumSimilarData? _content;
   String? _error;
   int _request = 0;
@@ -64,7 +63,6 @@ class _AlbumSimilarSectionState extends State<AlbumSimilarSection> {
     AppLog.instance.trace(
       "lib/pages/album_similar_section.dart::_AlbumSimilarSectionState.dispose",
     );
-    _anchorScroll.dispose();
     super.dispose();
   }
 
@@ -92,7 +90,6 @@ class _AlbumSimilarSectionState extends State<AlbumSimilarSection> {
         _content = content;
         _busy = false;
       });
-      if (_anchorScroll.hasClients) _anchorScroll.jumpTo(0);
     } catch (error, stack) {
       if (!mounted || request != _request) return;
       final log = AppLog.instance;
@@ -232,36 +229,24 @@ class _AlbumSimilarSectionState extends State<AlbumSimilarSection> {
                                 : null,
                           ),
                         ),
-                        SliverToBoxAdapter(
-                          child: SizedBox(
-                            height: extent + 12,
-                            child: Scrollbar(
-                              controller: _anchorScroll,
-                              child: ListView.separated(
-                                controller: _anchorScroll,
-                                scrollDirection: Axis.horizontal,
-                                itemCount: content.anchorAlbums.albums.length,
-                                separatorBuilder: (_, _) {
-                                  AppLog.instance.trace(
-                                    "lib/pages/album_similar_section.dart::_AlbumSimilarSectionState.build.closure#1.closure#1",
-                                  );
-                                  return const SizedBox(width: gap);
-                                },
-                                itemBuilder: (context, index) {
-                                  AppLog.instance.trace(
-                                    "lib/pages/album_similar_section.dart::_AlbumSimilarSectionState.build.closure#1.closure#2",
-                                  );
-                                  return SizedBox(
-                                    width: coverWidth,
-                                    child: _album(
-                                      content.anchorAlbums.albums[index],
-                                      coverWidth,
-                                    ),
-                                  );
-                                },
+                        SliverGrid.builder(
+                          gridDelegate:
+                              SliverGridDelegateWithFixedCrossAxisCount(
+                                crossAxisCount: columns,
+                                crossAxisSpacing: gap,
+                                mainAxisSpacing: 20,
+                                mainAxisExtent: extent,
                               ),
-                            ),
-                          ),
+                          itemCount: content.anchorAlbums.albums.length,
+                          itemBuilder: (context, index) {
+                            AppLog.instance.trace(
+                              "lib/pages/album_similar_section.dart::_AlbumSimilarSectionState.build.closure#1.closure#2",
+                            );
+                            return _album(
+                              content.anchorAlbums.albums[index],
+                              coverWidth,
+                            );
+                          },
                         ),
                       ],
                       if (content.recommendations.albums.isNotEmpty) ...[

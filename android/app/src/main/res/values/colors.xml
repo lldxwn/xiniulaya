@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- 朱砂 backdrop of the adaptive launcher icon. -->
-    <color name="ic_launcher_background">#B23A2E</color>
+    <!-- 朱砂 backdrop of the adaptive launcher icon（对齐 v7 朱砂 #C0453A）。 -->
+    <color name="ic_launcher_background">#C0453A</color>
 </resources>

@@ -5,6 +5,7 @@ import 'dart:math' as math;
 
 import 'package:ffi/ffi.dart';
 import 'package:path/path.dart' as p;
+import 'package:synchronized/synchronized.dart';
 import 'package:uuid/uuid.dart';
 import 'package:win32/win32.dart' as win;
 
@@ -19,19 +20,18 @@ class DownloadPaths {
   static const _mib = 1024 * 1024;
   static const _maxPath = 259; // Excludes the terminating Windows NUL.
   static const mediaTemporaryPrefix = '.xmplus-media-';
-  static const mediaManifestSuffix = '.xmplus-media.json';
   static const _mediaProbeName = 'output.abcdefghij';
   static const _temporarySuffixReserve = '0000000000000000';
+  static final _directoryLock = Lock(reentrant: true);
   static int get _maxTargetPath {
     AppLog.instance.trace(
       "lib/services/download_paths.dart::DownloadPaths._maxTargetPath.get",
     );
-    return Platform.isWindows
-        ? _maxPath - mediaManifestSuffix.length
-        : _maxPath;
+    return _maxPath;
   }
 
-  static const _defaultPattern = '{index} - {title} [{trackId}]';
+  static const _defaultPattern = '{index} - {title}';
+  static const _legacyDefaultPattern = '{index} - {title} [{trackId}]';
   static final _illegal = RegExp(r'[<>:"/\\|?*\x00-\x1f\x7f]');
   static final _reserved = RegExp(
     r'^(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:\.|$)',
@@ -70,9 +70,7 @@ class DownloadPaths {
           reserveBytes > 0x7fffffffffffffff - minimumMiB * _mib) {
         throw const XmlyException('invalid_space', '可用空间设置无效');
       }
-      if (!await Directory(base).exists()) {
-        throw const XmlyException('download_directory', '下载目录不存在，请重新选择');
-      }
+      await ensureDirectory(base);
       // A real write, flush and deletion tests this account's access, not mode bits.
       Directory? probeDirectory;
       try {
@@ -154,21 +152,48 @@ class DownloadPaths {
     });
   }
 
-  /// Appends a stable ID, even when the title is empty or must be shortened.
-  /// Limits both UTF-16 units (Windows) and UTF-8 bytes (portable filesystems).
-  static String safeComponent(
-    String text, {
-    required String id,
-    int maxLength = 120,
-  }) {
+  Future<void> ensureDirectory(String path) {
+    AppLog.instance.trace(
+      'lib/services/download_paths.dart::DownloadPaths.ensureDirectory',
+    );
+    return _directoryLock.synchronized(() async {
+      AppLog.instance.trace(
+        'lib/services/download_paths.dart::DownloadPaths.ensureDirectory.closure#1',
+      );
+      final directory = Directory(path);
+      if (await directory.exists()) return;
+      final parent = p.dirname(path);
+      if (parent != path) await ensureDirectory(parent);
+      if (await File(path).exists()) {
+        final backup = p.join(
+          parent,
+          '${safeComponent(p.basename(path), id: const Uuid().v4())}.backup',
+        );
+        if (Platform.isWindows) {
+          _WindowsFiles.commit(path, backup, overwrite: false);
+        } else {
+          await _PosixFiles.commit(path, backup, overwrite: false);
+        }
+      }
+      await directory.create();
+    });
+  }
+
+  /// Sanitizes a folder or file name. An optional [id] appends a stable
+  /// suffix only when callers explicitly need one. Limits both UTF-16 units
+  /// (Windows) and UTF-8 bytes (portable filesystems).
+  static String safeComponent(String text, {String? id, int maxLength = 120}) {
     AppLog.instance.trace(
       "lib/services/download_paths.dart::DownloadPaths.safeComponent",
     );
 
-    if (!RegExp(r'^[A-Za-z0-9_-]+$').hasMatch(id)) {
-      throw const XmlyException('invalid_path_id', '文件标识无效');
+    var suffix = '';
+    if (id != null) {
+      if (!RegExp(r'^[A-Za-z0-9_-]+$').hasMatch(id)) {
+        throw const XmlyException('invalid_path_id', '文件标识无效');
+      }
+      suffix = ' [$id]';
     }
-    final suffix = ' [$id]';
     if (maxLength < suffix.length + 1 || utf8.encode(suffix).length + 1 > 240) {
       throw const XmlyException('path_too_long', '目录过长，无法保留文件标识');
     }
@@ -176,7 +201,7 @@ class DownloadPaths {
         .replaceAll(_illegal, '_')
         .trim()
         .replaceFirst(RegExp(r'[. ]+$'), '');
-    if (title.endsWith(suffix))
+    if (suffix.isNotEmpty && title.endsWith(suffix))
       title = title.substring(0, title.length - suffix.length);
     title = title.trim().replaceFirst(RegExp(r'[. ]+$'), '');
     if (title.isEmpty || title == '.' || title == '..') title = '未命名';
@@ -213,7 +238,11 @@ class DownloadPaths {
       throw const XmlyException('invalid_download_settings', '下载设置无效');
     }
     final download = options is Map ? options : const {};
-    final pattern = download['filenamePattern'] ?? _defaultPattern;
+    final savedPattern = download['filenamePattern'];
+    final pattern =
+        savedPattern == null || savedPattern == _legacyDefaultPattern
+        ? _defaultPattern
+        : savedPattern;
     final albumFolders = download['albumFolders'] ?? true;
     if (pattern is! String || pattern.isEmpty || albumFolders is! bool) {
       throw const XmlyException('invalid_filename_pattern', '文件命名格式无效');
@@ -262,14 +291,13 @@ class DownloadPaths {
       'albumId': track.albumId,
     };
     final rendered = standaloneDefault
-        ? '${track.title} [${track.number}]'
+        ? track.title
         : pattern.replaceAllMapped(variables, (match) {
             AppLog.instance.trace(
               "lib/services/download_paths.dart::DownloadPaths.targetPath.closure#2",
             );
             return values[match[1]]!;
           });
-    final folderId = track.albumId.isEmpty ? track.number : track.albumId;
     final folderTitle = track.albumId.isEmpty ? '未分类' : track.album;
     var folderLimit = 120, fileLimit = 120;
     String makePath() {
@@ -278,25 +306,22 @@ class DownloadPaths {
       );
       return p.joinAll([
         base,
-        if (albumFolders)
-          safeComponent(folderTitle, id: folderId, maxLength: folderLimit),
-        '${safeComponent(rendered, id: track.number, maxLength: fileLimit)}.${extension.toLowerCase()}',
+        if (albumFolders) safeComponent(folderTitle, maxLength: folderLimit),
+        '${safeComponent(rendered, maxLength: fileLimit)}.${extension.toLowerCase()}',
       ]);
     }
 
     var result = makePath();
     if (result.length > _maxTargetPath && albumFolders) {
-      final minimum = folderId.length + 4;
       folderLimit = math.max(
-        minimum,
+        1,
         p.basename(p.dirname(result)).length - (result.length - _maxTargetPath),
       );
       result = makePath();
     }
     if (result.length > _maxTargetPath) {
-      final minimum = track.number.length + 4;
       fileLimit = math.max(
-        minimum,
+        1,
         p.basenameWithoutExtension(result).length -
             (result.length - _maxTargetPath),
       );
@@ -339,14 +364,10 @@ class DownloadPaths {
         var name = stem;
         if (name.length > limit ||
             utf8.encode(name).length > 240 - utf8.encode(suffix).length) {
-          final id = RegExp(r' \[([A-Za-z0-9_-]+)\]$').firstMatch(stem);
-          if (id == null) {
-            throw const XmlyException('path_too_long', '文件名过长，无法安全添加编号');
-          }
-          name = safeComponent(stem, id: id[1]!, maxLength: limit);
           var units = limit;
+          name = safeComponent(stem, maxLength: units);
           while (utf8.encode('$name$suffix').length > 255) {
-            name = safeComponent(stem, id: id[1]!, maxLength: --units);
+            name = safeComponent(stem, maxLength: --units);
           }
         }
         final candidate = p.join(directory, '$name$suffix');

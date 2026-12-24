@@ -18,6 +18,7 @@ import 'xmly_crypto.dart';
 class XmlyClient {
   static final Map<String, _BalanceChanges> _balanceChanges = {};
   static final _readPolicyKey = Object();
+  static final _paidAuthorizationKey = Object();
   static const mobile = 'https://mobile.ximalaya.com';
   static const cachedAlbumOrigin = 'https://mobwsa.ximalaya.com';
   static const searchOrigin = 'https://www.ximalaya.com';
@@ -27,6 +28,7 @@ class XmlyClient {
   static const welfare = 'https://m.ximalaya.com';
   static const paidOrigin = 'https://mpaywsa.ximalaya.com';
   static const _albumTracksPath = '/mobile/v1/album/track/v2';
+  static const _historyQueryPath = '/nyx/v1/history/query/android';
   static const _maxResponse = 2 * 1024 * 1024;
   static const _qualities = ['m4a_128', 'm4a_64', 'mp3_64', 'mp3_32', 'm4a_24'];
   static const _maxUrlCacheFile = 16 * 1024 * 1024;
@@ -38,11 +40,16 @@ class XmlyClient {
   final Map<String, DateTime> _cooldowns = {};
   final Map<String, Track> _metadata = {};
   final Map<String, Album> _albums = {};
+  final Map<String, Uri> _albumCovers = {};
+  final Map<String, Future<Uri?>> _albumCoverRequests = {};
   final Map<String, _CachedAudioUrl> _urls = {};
   int _urlEpoch = 0;
   bool _expired = false, _closed = false;
   String? _urlCachePath;
-  int _urlCacheRevision = 0;
+  bool _urlCacheSharded = false, _urlCacheSaveQueued = false;
+  final Map<String, String> _urlCacheEntries = {};
+  final Set<String> _urlCacheDirty = {};
+  bool _urlCacheScan = false;
   bool _urlCacheLoaded = false, _discardUrlCacheLoad = false;
   final Set<String> _urlLoadInvalidations = {};
   Future<void> _urlCacheWork = Future<void>.value();
@@ -180,7 +187,7 @@ class XmlyClient {
     AppLog.instance.trace("lib/api/xmly_client.dart::XmlyClient._endpoint");
 
     if (origin == cachedAlbumOrigin)
-      return method == 'GET' && path == '/nyx/v1/history/query/android';
+      return method == 'GET' && path == _historyQueryPath;
     if (origin == paidOrigin)
       return method == 'GET' &&
           RegExp(r'^/mobile/track/pay/[1-9][0-9]{0,18}/ts-[0-9]+$')
@@ -263,8 +270,9 @@ class XmlyClient {
                 .hasMatch(path) ||
             RegExp(r'^/comment-mobile/v1/track/comment/[0-9]+$')
                 .hasMatch(path) ||
-            RegExp(r'^/album-comment-mobile/album/comment/list/query/[0-9]+$')
-                .hasMatch(path) ||
+            RegExp(
+              r'^/album-comment-mobile/(?:web/)?album/comment/list/query/[0-9]+$',
+            ).hasMatch(path) ||
             RegExp(
               r'^/album-comment-mobile/ipad/album/comment/reply/list/query/[0-9]+$',
             ).hasMatch(path) ||
@@ -448,6 +456,7 @@ class XmlyClient {
     String path, {
     Map<String, dynamic>? query,
     Map<String, dynamic>? data,
+    Map<String, dynamic> Function()? dataBuilder,
     bool account = true,
     bool signed = false,
     bool form = false,
@@ -527,6 +536,10 @@ class XmlyClient {
       var failures = 0, rateRetries = 0;
       while (true) {
         await _checkRead(policy);
+        // 每次尝试都重新构造请求体：带时间戳签名的接口超时重试时
+        // 必须使用新的时间戳和签名，不能复用上一次的旧签名。
+        if (dataBuilder != null) data = dataBuilder();
+        final attemptStarted = DateTime.now();
         Duration? rateDelay;
         final until = _cooldowns[origin];
         if (until != null && until.isAfter(DateTime.now())) {
@@ -597,7 +610,10 @@ class XmlyClient {
             AppLog.instance.linkError(limit, error);
             throw limit;
           }
-          if (!readOnly || externallyRetried || failures++ >= 4) {
+          if (!retryableTransport(error) ||
+              !readOnly ||
+              externallyRetried ||
+              failures++ >= 4) {
             final failure = XmlyException(
               readOnly ? 'network' : 'uncertain',
               readOnly ? '请求失败或超时' : '请求结果未知，请核对后重试',
@@ -606,7 +622,10 @@ class XmlyClient {
             throw failure;
           }
         } on TimeoutException catch (error) {
-          if (!readOnly || externallyRetried || failures++ >= 4) {
+          final stalled =
+              DateTime.now().difference(attemptStarted) >
+              const Duration(seconds: 60);
+          if (stalled || !readOnly || externallyRetried || failures++ >= 4) {
             final failure = XmlyException(
               readOnly ? 'network' : 'uncertain',
               readOnly ? '请求失败或超时' : '请求结果未知，请核对后重试',
@@ -615,7 +634,14 @@ class XmlyClient {
             throw failure;
           }
         } on IOException catch (error) {
-          if (!readOnly || externallyRetried || failures++ >= 4) {
+          final stalled =
+              DateTime.now().difference(attemptStarted) >
+              const Duration(seconds: 60);
+          if (stalled ||
+              !retryableTransport(error) ||
+              !readOnly ||
+              externallyRetried ||
+              failures++ >= 4) {
             final failure = XmlyException(
               readOnly ? 'network' : 'uncertain',
               readOnly ? '请求失败或超时' : '请求结果未知，请核对后重试',
@@ -728,6 +754,7 @@ class XmlyClient {
     };
     final bytes = BytesBuilder(copy: false);
     diagnostic.responseBytes = bytes.toBytes;
+    var historyRefused = false;
     try {
       diagnostic.started();
       final response = await _dio.fetch<ResponseBody>(options);
@@ -873,6 +900,13 @@ class XmlyClient {
         diagnostic.apiRejected = true;
         try {
           if (code == '429') _rateLimit(origin, const Duration(seconds: 30));
+          if (method == 'POST' &&
+              origin == mobile &&
+              path == '/lite-mobile/audi/func/v1/config' &&
+              code == '-101' &&
+              payload['msg'] == '请勿重复请求') {
+            _rateLimit(origin, const Duration(seconds: 30));
+          }
           if (code == '401') {
             if (authenticated) _expire();
             throw const XmlyException(
@@ -887,13 +921,47 @@ class XmlyClient {
               '该内容已下架',
               definitive: true,
             );
-          if (['5', '403', '726'].contains(code))
-            throw const XmlyException(
-              'permission_denied',
-              '未获得本次请求的完整权限，请检查账号、听时和版权限制',
+          if (['5', '403', '726'].contains(code)) {
+            final paidContent = Zone.current[_paidAuthorizationKey] == true;
+            throw XmlyException(
+              paidContent ? 'paid_content' : 'permission_denied',
+              paidContent
+                  ? '付费内容，不可播放。若要反馈请提交在官方极速版中正常播放的截图'
+                  : '未获得本次请求的完整权限，请检查账号、听时和版权限制',
               definitive: true,
             );
-          throw const XmlyException('rejected', '喜马拉雅拒绝了请求', definitive: true);
+          }
+          // The history page offers an inline retry for this refusal.
+          historyRefused =
+              method == 'GET' &&
+              origin == cachedAlbumOrigin &&
+              path == _historyQueryPath &&
+              (payload['ret'] == -1 || payload['ret'] == '-1');
+          // Only the allow-listed route is safe to group by, never options.uri.
+          final endpoint = path
+              .replaceFirst(RegExp(r'/ts-[0-9]+$'), '/ts-{timestamp}')
+              .replaceAll(RegExp(r'/[0-9]+(?=/|$)'), '/{id}');
+          final apiCode = diagnostic.apiCode;
+          throw XmlyException(
+            'rejected',
+            '喜马拉雅拒绝了请求',
+            definitive: true,
+            diagnostics: {
+              'apiRejection': {
+                'method': method,
+                'endpoint': endpoint,
+                'apiCode': apiCode,
+                'authenticated': authenticated,
+              },
+            },
+            fingerprint: [
+              'xmplus',
+              'api_rejected',
+              method,
+              endpoint,
+              apiCode?.toString() ?? 'unknown',
+            ],
+          );
         } on XmlyException catch (error, stack) {
           if (origin != paidOrigin ||
               method != 'GET' ||
@@ -922,10 +990,12 @@ class XmlyClient {
           error,
           stack,
           promptUser:
+              !historyRefused &&
               !(error is XmlyException &&
                   const {
                     'login_required',
                     'login_expired',
+                    'paid_content',
                     'permission_denied',
                     'content_removed',
                     'rate_limited',
@@ -1125,6 +1195,66 @@ class XmlyClient {
       totalPages: totalPages,
       kind: 'track',
     );
+  }
+
+  Uri? _rawCoverOrigin(Map<String, dynamic> info) {
+    final value = info['coverOrigin'];
+    if (value is! String ||
+        value.isEmpty ||
+        value.length > 16384 ||
+        RegExp(r'[\x00-\x20]').hasMatch(value)) {
+      return null;
+    }
+    final uri = Uri.tryParse(value.startsWith('//') ? 'https:$value' : value);
+    if (uri == null ||
+        !['http', 'https'].contains(uri.scheme) ||
+        uri.host.isEmpty ||
+        uri.userInfo.isNotEmpty) {
+      return null;
+    }
+    return uri.scheme == 'http' &&
+            (uri.host == 'xmcdn.com' || uri.host.endsWith('.xmcdn.com'))
+        ? uri.replace(scheme: 'https')
+        : uri;
+  }
+
+  /// Public album artwork for playback surfaces, cached per album id.
+  Future<Uri?> albumCover(String albumId) {
+    AppLog.instance.trace("lib/api/xmly_client.dart::XmlyClient.albumCover");
+    final number = xmlyIdentifier(albumId);
+    final cached = _albumCovers[number] ?? _albums[number]?.coverUrl;
+    if (cached != null) return Future.value(cached);
+    final pending = _albumCoverRequests[number];
+    if (pending != null) return pending;
+    final future = () async {
+      try {
+        if (_closed) return null;
+        final info = await request(
+          'GET',
+          mobile,
+          '/mobile/v1/album/info',
+          query: {'albumId': number, 'device': 'android'},
+          account: false,
+        );
+        final album = Album.fromApi(info);
+        if (album.id != number) return null;
+        final rawCover = _rawCoverOrigin(info) ?? album.coverUrl;
+        final cover = rawCover == null ? null : xmlyOriginalCover(rawCover);
+        if (cover != null) {
+          _albumCovers[number] = cover;
+          while (_albumCovers.length > 512) {
+            _albumCovers.remove(_albumCovers.keys.first);
+          }
+        }
+        return cover;
+      } catch (_) {
+        return null;
+      } finally {
+        _albumCoverRequests.remove(number);
+      }
+    }();
+    _albumCoverRequests[number] = future;
+    return future;
   }
 
   Future<bool> _albumDefaultDescending(String number) async {
@@ -1465,25 +1595,49 @@ class XmlyClient {
     );
   }
 
+  bool _activityTimestampRejected(XmlyException error) {
+    if (error.code != 'rejected') return false;
+    final rejection = error.diagnostics?['apiRejection'];
+    if (rejection is! Map) return false;
+    final code = rejection['apiCode'];
+    return code == -400 || code == '-400';
+  }
+
   Future<Quota> _activity(String name, [int? seconds]) async {
     AppLog.instance.trace("lib/api/xmly_client.dart::XmlyClient._activity");
 
     final value = _requireAccount();
-    final params = <String, String>{
-      'deviceId': value.deviceId,
-      'timestamp': '${DateTime.now().millisecondsSinceEpoch}',
-      'uid': value.uid,
-      if (seconds != null) 'duration': '$seconds',
-    };
-    final signature = XmlyCrypto.activitySignature(params);
-    params.remove('uid');
-    params['signature'] = signature;
-    final result = await request(
-      'POST',
-      mobile,
-      '/lite-mobile/audi/func/v1/$name',
-      data: params,
-    );
+    Map<String, dynamic> buildData() {
+      final params = <String, String>{
+        'deviceId': value.deviceId,
+        'timestamp': '${DateTime.now().millisecondsSinceEpoch}',
+        'uid': value.uid,
+        if (seconds != null) 'duration': '$seconds',
+      };
+      final signature = XmlyCrypto.activitySignature(params);
+      params.remove('uid');
+      params['signature'] = signature;
+      return params;
+    }
+
+    Future<Map<String, dynamic>> send() {
+      return request(
+        'POST',
+        mobile,
+        '/lite-mobile/audi/func/v1/$name',
+        dataBuilder: buildData,
+      );
+    }
+
+    Map<String, dynamic> result;
+    try {
+      result = await send();
+    } on XmlyException catch (error) {
+      // 活动接口会校验请求里的时间戳；若服务端仍判定参数错误（-400），
+      // 重新生成时间戳与签名后再试一次。
+      if (!_activityTimestampRejected(error)) rethrow;
+      result = await send();
+    }
     final data = xmlyMap(result['data']);
     String decode(String field) {
       AppLog.instance.trace(
@@ -1820,9 +1974,22 @@ class XmlyClient {
       return (value is String || value is num) && '$value' == expected;
     }
 
+    final paidContent =
+        (Zone.current[_paidAuthorizationKey] == true ||
+            (metadata['isPaid'] ?? metadata['is_paid']) == true) &&
+        (error.code == 'preview_only' ||
+            error.code == 'permission_denied' &&
+                ((stage == 'is_authorized' &&
+                        metadata['isAuthorized'] == false) ||
+                    (const {'ret', 'api_ret'}.contains(stage) &&
+                        const {
+                          '5',
+                          '403',
+                          '726',
+                        }.contains('${metadata['ret']}'))));
     final failure = XmlyException(
-      error.code,
-      error.message,
+      paidContent ? 'paid_content' : error.code,
+      paidContent ? '付费内容，不可播放。若要反馈请提交在官方极速版中正常播放的截图' : error.message,
       retryAfter: error.retryAfter,
       definitive: error.definitive,
       fingerprint: error.fingerprint,
@@ -1929,7 +2096,7 @@ class XmlyClient {
       }
     });
     if (_discardUrlCacheLoad || _urlLoadInvalidations.isNotEmpty) {
-      _saveUrlCache(revoke: true);
+      _saveUrlCache();
     } else if (_urls.values.any((entry) {
       AppLog.instance.trace(
         "lib/api/xmly_client.dart::XmlyClient.attachUrlCache.closure#2",
@@ -1985,168 +2152,208 @@ class XmlyClient {
     return File('$_urlCachePath.$slot.json');
   }
 
+  Map<String, dynamic> _urlCacheRow(_CachedAudioUrl entry) {
+    AppLog.instance.trace("lib/api/xmly_client.dart::XmlyClient._urlCacheRow");
+    return {
+      'track': entry.number,
+      'quality': entry.quality,
+      'uri': entry.uri.toString(),
+      'deadline': entry.deadline?.millisecondsSinceEpoch,
+      if (entry.authorizedTrack != null && entry.requiresReward != null)
+        'authorizedTrack': entry.authorizedTrack!.toJson(),
+      if (entry.authorizedTrack != null && entry.requiresReward != null)
+        'requiresReward': entry.requiresReward,
+    };
+  }
+
+  _CachedAudioUrl _urlCacheEntry(Object? row) {
+    AppLog.instance.trace(
+      "lib/api/xmly_client.dart::XmlyClient._urlCacheEntry",
+    );
+    if (row is! Map ||
+        row['track'] is! String ||
+        row['quality'] is! String ||
+        !_qualities.contains(row['quality']) ||
+        !row.containsKey('deadline')) {
+      throw const FormatException();
+    }
+    final number = xmlyIdentifier(row['track'] as String);
+    if (number != row['track']) throw const FormatException();
+    final uri = mediaUri(row['uri']);
+    final expiry = row['deadline'];
+    if (expiry != null &&
+        (expiry is! int || expiry < 0 || expiry > 8640000000000000)) {
+      throw const FormatException();
+    }
+    Track? authorizedTrack;
+    bool? requiresReward;
+    if (row['authorizedTrack'] is Map && row['requiresReward'] is bool) {
+      authorizedTrack = Track.fromJson(xmlyMap(row['authorizedTrack']));
+      if (authorizedTrack.number != number) throw const FormatException();
+      requiresReward = row['requiresReward'] as bool;
+    }
+    return _CachedAudioUrl(
+      number,
+      row['quality'] as String,
+      uri,
+      _urlDeadline(
+        uri,
+        expiry == null
+            ? null
+            : DateTime.fromMillisecondsSinceEpoch(expiry as int),
+      ),
+      verified: true,
+      authorizedTrack: authorizedTrack,
+      requiresReward: requiresReward,
+    );
+  }
+
+  Future<Map<String, dynamic>> _readUrlCache(File file) async {
+    AppLog.instance.trace("lib/api/xmly_client.dart::XmlyClient._readUrlCache");
+    if (await file.length() > _maxUrlCacheFile) throw const FormatException();
+    final bytes = BytesBuilder(copy: false);
+    await for (final chunk in file.openRead(0, _maxUrlCacheFile + 1)) {
+      bytes.add(chunk);
+    }
+    if (bytes.length > _maxUrlCacheFile) throw const FormatException();
+    final value = jsonDecode(utf8.decode(bytes.takeBytes()));
+    if (value is! Map<String, dynamic> || value['namespace'] != cacheIdentity) {
+      throw const FormatException();
+    }
+    return value;
+  }
+
+  File _urlCacheShard(String key) {
+    AppLog.instance.trace(
+      "lib/api/xmly_client.dart::XmlyClient._urlCacheShard",
+    );
+    return File(
+      p.join('$_urlCachePath.entries', '${key.replaceAll(':', '.')}.json'),
+    );
+  }
+
   Future<void> _loadUrlCache() async {
     AppLog.instance.trace("lib/api/xmly_client.dart::XmlyClient._loadUrlCache");
 
-    Map<String, _CachedAudioUrl>? latest;
-    var revision = 0;
-    final now = DateTime.now();
-    for (var slot = 0; slot < 2; slot++) {
-      try {
-        final file = _urlCacheFile(slot);
-        if (!await file.exists() || await file.length() > _maxUrlCacheFile)
+    Map<String, _CachedAudioUrl> latest = {};
+    var revision = -1;
+    final directory = Directory('$_urlCachePath.entries');
+    _urlCacheSharded = await directory.exists();
+    if (_urlCacheSharded) {
+      // Directory existence is the cutover marker, even when a shard is corrupt
+      // or missing. Falling back to legacy slots could resurrect revoked leases.
+      final shardName = RegExp(
+        r'^[1-9][0-9]{0,18}\.(m4a_128|m4a_64|mp3_64|mp3_32|m4a_24)\.json$',
+      );
+      var remaining = _maxUrlCacheFile;
+      await for (final file in directory.list(followLinks: false)) {
+        if (file is! File || !shardName.hasMatch(p.basename(file.path)))
           continue;
-        final bytes = BytesBuilder(copy: false);
-        await for (final chunk in file.openRead(0, _maxUrlCacheFile + 1)) {
-          bytes.add(chunk);
-        }
-        if (bytes.length > _maxUrlCacheFile) continue;
-        final value = jsonDecode(utf8.decode(bytes.takeBytes()));
-        if (value is! Map<String, dynamic> ||
-            value['version'] != 1 ||
-            value['namespace'] != cacheIdentity ||
-            value['revision'] is! int ||
-            (value['revision'] as int) < 0 ||
-            value['entries'] is! List ||
-            (value['entries'] as List).length > 512)
-          continue;
-        final entries = <String, _CachedAudioUrl>{};
-        final seen = <String>{};
-        for (final row in value['entries'] as List) {
-          if (row is! Map ||
-              row['track'] is! String ||
-              row['quality'] is! String ||
-              !_qualities.contains(row['quality']) ||
-              !row.containsKey('deadline')) {
+        try {
+          final length = await file.length();
+          if (length > remaining) continue;
+          remaining -= length;
+          final value = await _readUrlCache(file);
+          if (value['version'] != 2) throw const FormatException();
+          if (value['entry'] == null) continue;
+          final entry = _urlCacheEntry(value['entry']);
+          final key = _urlKey(entry.number, entry.quality);
+          if (p.basename(file.path) != p.basename(_urlCacheShard(key).path)) {
             throw const FormatException();
           }
-          final number = xmlyIdentifier(row['track'] as String);
-          if (number != row['track']) throw const FormatException();
-          final quality = row['quality'] as String;
-          final key = _urlKey(number, quality);
-          if (!seen.add(key)) throw const FormatException();
-          final uri = mediaUri(row['uri']);
-          final expiry = row['deadline'];
-          if (expiry != null &&
-              (expiry is! int || expiry < 0 || expiry > 8640000000000000)) {
-            throw const FormatException();
-          }
-          final deadline = _urlDeadline(
-            uri,
-            expiry == null
-                ? null
-                : DateTime.fromMillisecondsSinceEpoch(expiry as int),
+          latest[key] = entry;
+          if (latest.length == 512) break;
+        } catch (error, stack) {
+          AppLog.instance.write(
+            AppLogLevel.warning,
+            'url_cache',
+            'URL cache shard unavailable',
+            error: error,
+            stackTrace: stack,
           );
-          Track? authorizedTrack;
-          bool? requiresReward;
-          if (row['authorizedTrack'] is Map && row['requiresReward'] is bool) {
-            authorizedTrack = Track.fromJson(xmlyMap(row['authorizedTrack']));
-            if (authorizedTrack.number != number) throw const FormatException();
-            requiresReward = row['requiresReward'] as bool;
-          }
-          if (deadline == null || deadline.isAfter(now)) {
-            entries[key] = _CachedAudioUrl(
-              number,
-              quality,
-              uri,
-              deadline,
-              verified: true,
-              authorizedTrack: authorizedTrack,
-              requiresReward: requiresReward,
-            );
-          }
         }
-        if (latest == null || (value['revision'] as int) > revision) {
-          latest = entries;
-          revision = value['revision'] as int;
+      }
+    } else {
+      for (var slot = 0; slot < 2; slot++) {
+        try {
+          final file = _urlCacheFile(slot);
+          if (!await file.exists()) continue;
+          final value = await _readUrlCache(file);
+          if (value['version'] != 1 ||
+              value['revision'] is! int ||
+              (value['revision'] as int) < 0 ||
+              value['entries'] is! List ||
+              (value['entries'] as List).length > 512) {
+            throw const FormatException();
+          }
+          final entries = <String, _CachedAudioUrl>{};
+          for (final row in value['entries'] as List) {
+            final entry = _urlCacheEntry(row);
+            final key = _urlKey(entry.number, entry.quality);
+            if (entries.containsKey(key)) throw const FormatException();
+            entries[key] = entry;
+          }
+          if ((value['revision'] as int) > revision) {
+            latest = entries;
+            revision = value['revision'] as int;
+          }
+        } catch (error, stack) {
+          AppLog.instance.write(
+            AppLogLevel.warning,
+            'url_cache',
+            'URL cache slot unavailable',
+            error: error,
+            stackTrace: stack,
+          );
         }
-      } catch (error, stack) {
-        AppLog.instance.write(
-          AppLogLevel.warning,
-          'url_cache',
-          'URL cache slot unavailable',
-          error: error,
-          stackTrace: stack,
-        );
-        /* Ignore either corrupt/unreadable slot independently. */
       }
     }
-    _urlCacheRevision = revision;
-    if (_closed || _expired || _discardUrlCacheLoad || latest == null) return;
-    for (final entry in latest.entries) {
-      // Track/lease invalidations issued while this read was pending win over
-      // disk. Unrelated tracks survive a concurrent force refresh.
-      if (!_urlLoadInvalidations.contains(entry.key))
-        _urls.putIfAbsent(entry.key, () {
-          AppLog.instance.trace(
-            "lib/api/xmly_client.dart::XmlyClient._loadUrlCache.closure#1",
-          );
-          return entry.value;
-        });
+    final now = DateTime.now();
+    for (final item in latest.entries) {
+      _urlCacheEntries[item.key] = jsonEncode(_urlCacheRow(item.value));
+      if (item.value.deadline != null && !item.value.deadline!.isAfter(now)) {
+        _urlCacheDirty.add(item.key);
+      }
+      final entry = item.value;
+      if (_closed ||
+          _expired ||
+          _discardUrlCacheLoad ||
+          _urlLoadInvalidations.contains(item.key) ||
+          entry.deadline != null && !entry.deadline!.isAfter(now))
+        continue;
+      _urls.putIfAbsent(item.key, () {
+        AppLog.instance.trace(
+          "lib/api/xmly_client.dart::XmlyClient._loadUrlCache.closure#1",
+        );
+        return entry;
+      });
     }
     while (_urls.length > 512) {
       _urls.remove(_urls.keys.first);
     }
   }
 
-  void _saveUrlCache({bool revoke = false}) {
+  void _saveUrlCache({String? key}) {
     AppLog.instance.trace("lib/api/xmly_client.dart::XmlyClient._saveUrlCache");
-
     if (_urlCachePath == null) return;
+    if (key != null) {
+      _urlCacheDirty.add(key);
+    } else {
+      _urlCacheScan = true;
+      _urlCacheDirty.addAll(_urls.keys);
+      _urlCacheDirty.addAll(_urlCacheEntries.keys);
+    }
+    if (_urlCacheSaveQueued) return;
+    _urlCacheSaveQueued = true;
     unawaited(
       _queueUrlCache(() async {
         AppLog.instance.trace(
           "lib/api/xmly_client.dart::XmlyClient._saveUrlCache.closure#1",
         );
-
-        var removed = true;
-        if (revoke) {
-          // Both generations must lose revoked leases; otherwise a corrupt newest
-          // slot could resurrect one from the previous generation on restart.
-          for (var slot = 0; slot < 2; slot++) {
-            for (final file in [
-              _urlCacheFile(slot),
-              File('${_urlCacheFile(slot).path}.tmp'),
-            ]) {
-              try {
-                if (await file.exists()) await file.delete();
-              } catch (error, stack) {
-                AppLog.instance.write(
-                  AppLogLevel.warning,
-                  'url_cache',
-                  'URL cache cleanup failed',
-                  error: error,
-                  stackTrace: stack,
-                );
-                removed = false;
-              }
-            }
-          }
-        }
-        if (revoke &&
-            removed &&
-            _urls.values.every((entry) {
-              AppLog.instance.trace(
-                "lib/api/xmly_client.dart::XmlyClient._saveUrlCache.closure#1.closure#1",
-              );
-              return !entry.verified;
-            }))
-          return;
-        // On failed deletion, empty/clean generations are also best-effort
-        // tombstones. Nothing here is an entitlement or part of the usage ledger.
-        for (var count = 0; count < (revoke ? 2 : 1); count++) {
-          try {
-            await _writeUrlCache();
-          } catch (error, stack) {
-            AppLog.instance.write(
-              AppLogLevel.warning,
-              'url_cache',
-              'URL cache write failed',
-              error: error,
-              stackTrace: stack,
-            );
-            /* Keep the last readable slot. */
-          }
+        try {
+          await _writeUrlCache();
+        } finally {
+          _urlCacheSaveQueued = false;
         }
       }),
     );
@@ -2156,41 +2363,79 @@ class XmlyClient {
     AppLog.instance.trace(
       "lib/api/xmly_client.dart::XmlyClient._writeUrlCache",
     );
-
-    final revision = _urlCacheRevision + 1;
-    final now = DateTime.now();
-    final bytes = utf8.encode(
-      jsonEncode({
-        'version': 1,
-        'namespace': cacheIdentity,
-        'revision': revision,
-        'entries': [
-          for (final entry in _urls.values)
-            if (entry.verified &&
-                (entry.deadline == null || entry.deadline!.isAfter(now)))
-              {
-                'track': entry.number,
-                'quality': entry.quality,
-                'uri': entry.uri.toString(),
-                'deadline': entry.deadline?.millisecondsSinceEpoch,
-                if (entry.authorizedTrack != null &&
-                    entry.requiresReward != null)
-                  'authorizedTrack': entry.authorizedTrack!.toJson(),
-                if (entry.authorizedTrack != null &&
-                    entry.requiresReward != null)
-                  'requiresReward': entry.requiresReward,
-              },
-        ],
-      }),
-    );
-    if (bytes.length > _maxUrlCacheFile) return;
-    final target = _urlCacheFile(revision % 2);
-    await target.parent.create(recursive: true);
-    final temporary = File('${target.path}.tmp');
-    await temporary.writeAsBytes(bytes, flush: true);
-    if (await target.exists()) await target.delete();
-    await temporary.rename(target.path);
-    _urlCacheRevision = revision;
+    if (!_urlCacheSharded) {
+      // A crash during migration may lose regenerable cache entries, never bring
+      // back a revoked lease. Retain the marker directory when the cache is empty.
+      await Directory('$_urlCachePath.entries').create(recursive: true);
+      _urlCacheSharded = true;
+      _urlCacheDirty.addAll(_urls.keys);
+      _urlCacheDirty.addAll(_urlCacheEntries.keys);
+      _urlCacheEntries.clear();
+      for (var slot = 0; slot < 2; slot++) {
+        try {
+          final file = _urlCacheFile(slot);
+          if (await file.exists()) await file.delete();
+        } catch (error, stack) {
+          AppLog.instance.write(
+            AppLogLevel.warning,
+            'url_cache',
+            'Legacy URL cache cleanup failed',
+            error: error,
+            stackTrace: stack,
+          );
+        }
+      }
+    }
+    while (_urlCacheScan || _urlCacheDirty.isNotEmpty) {
+      if (_urlCacheScan) {
+        _urlCacheScan = false;
+        _urlCacheDirty.addAll(_urls.keys);
+        _urlCacheDirty.addAll(_urlCacheEntries.keys);
+      }
+      final keys = _urlCacheDirty.toList();
+      _urlCacheDirty.clear();
+      for (final key in keys) {
+        final entry = _urls[key];
+        final row =
+            entry != null &&
+                entry.verified &&
+                (entry.deadline == null ||
+                    entry.deadline!.isAfter(DateTime.now()))
+            ? jsonEncode(_urlCacheRow(entry))
+            : null;
+        if (row == _urlCacheEntries[key]) continue;
+        final target = _urlCacheShard(key);
+        try {
+          if (row == null) {
+            try {
+              if (await target.exists()) await target.delete();
+            } on FileSystemException {
+              // If deletion is denied but overwriting works, leave a tombstone.
+              await target.writeAsString('null', flush: true);
+            }
+            _urlCacheEntries.remove(key);
+          } else {
+            final bytes = utf8.encode(
+              '{"version":2,"namespace":${jsonEncode(cacheIdentity)},"entry":$row}',
+            );
+            if (bytes.length > _maxUrlCacheFile) continue;
+            final temporary = File('${target.path}.tmp');
+            await temporary.writeAsBytes(bytes, flush: true);
+            if (await target.exists()) await target.delete();
+            await temporary.rename(target.path);
+            _urlCacheEntries[key] = row;
+          }
+        } catch (error, stack) {
+          AppLog.instance.write(
+            AppLogLevel.warning,
+            'url_cache',
+            'URL cache write failed',
+            error: error,
+            stackTrace: stack,
+          );
+        }
+      }
+    }
   }
 
   static DateTime? _urlDeadline(Uri uri, [DateTime? deadline]) {
@@ -2413,6 +2658,7 @@ class XmlyClient {
     }
     var info = await _info(number);
     _matchingId(info, number);
+    final officiallyPaid = (info['isPaid'] ?? info['is_paid']) == true;
     Quota? reward;
     if ((info['isPaid'] ?? info['is_paid']) != false &&
         info['isAuthorized'] != true) {
@@ -2424,16 +2670,25 @@ class XmlyClient {
           '听时不足，请前往官方 App 获取听时',
           definitive: true,
         );
-      info = await _info(number, reward);
+      info = await runZoned(() {
+        AppLog.instance.trace(
+          'lib/api/xmly_client.dart::XmlyClient._resolveOnce.closure#1',
+        );
+        return _info(number, reward);
+      }, zoneValues: {_paidAuthorizationKey: officiallyPaid});
       _matchingId(info, number);
     }
+    final track = _withCatalogueMetadata(Track.fromApi(info));
     if (info['isPreview'] == true || info['isTrial'] == true)
-      throw const XmlyException(
-        'preview_only',
-        '仅获得试听音频，不能下载完整声音',
+      throw XmlyException(
+        officiallyPaid || track.isPaid == true
+            ? 'paid_content'
+            : 'preview_only',
+        officiallyPaid || track.isPaid == true
+            ? '付费内容，不可播放。若要反馈请提交在官方极速版中正常播放的截图'
+            : '仅获得试听音频，不能下载完整声音',
         definitive: true,
       );
-    final track = _withCatalogueMetadata(Track.fromApi(info));
     final candidates = <String, Uri>{};
     void add(String type, Object? value, {bool encrypted = false}) {
       AppLog.instance.trace(
@@ -2482,24 +2737,39 @@ class XmlyClient {
     if (candidates.isEmpty &&
         accountAvailable &&
         (info['isPaid'] ?? info['is_paid']) != false) {
-      final metadata = await request(
-        'GET',
-        paidOrigin,
-        '/mobile/track/pay/$number/ts-${DateTime.now().millisecondsSinceEpoch}',
-        query: {'device': 'android'},
-      );
-      final paid = paidAudio(
-        metadata,
-        trackId: number,
-        albumId: track.albumId,
-        uid: _requireAccount().uid,
+      // Classify known paid refusals before the request's logging boundary.
+      final paid = await runZoned(
+        () async {
+          AppLog.instance.trace(
+            'lib/api/xmly_client.dart::XmlyClient._resolveOnce.closure#2',
+          );
+          final metadata = await request(
+            'GET',
+            paidOrigin,
+            '/mobile/track/pay/$number/ts-${DateTime.now().millisecondsSinceEpoch}',
+            query: {'device': 'android'},
+          );
+          return paidAudio(
+            metadata,
+            trackId: number,
+            albumId: track.albumId,
+            uid: _requireAccount().uid,
+          );
+        },
+        zoneValues: {
+          _paidAuthorizationKey: officiallyPaid || track.isPaid == true,
+        },
       );
       candidates[paid.quality] = paid.uri;
     }
     if (candidates.isEmpty)
-      throw const XmlyException(
-        'permission_denied',
-        '当前没有获得完整音频地址，请检查听时与版权权限',
+      throw XmlyException(
+        (officiallyPaid || track.isPaid == true) && track.isAuthorized == false
+            ? 'paid_content'
+            : 'permission_denied',
+        (officiallyPaid || track.isPaid == true) && track.isAuthorized == false
+            ? '付费内容，不可播放。若要反馈请提交在官方极速版中正常播放的截图'
+            : '当前没有获得完整音频地址，请检查听时与版权权限',
         definitive: true,
       );
     final chosen =
@@ -2518,12 +2788,11 @@ class XmlyClient {
         epoch == _urlEpoch &&
         !identical(cached, entry)) {
       _urls[key] = entry;
-      var evictedVerified = false;
       while (_urls.length > 512) {
-        evictedVerified =
-            _urls.remove(_urls.keys.first)!.verified || evictedVerified;
+        final evicted = _urls.keys.first;
+        if (_urls.remove(evicted)!.verified) _saveUrlCache(key: evicted);
       }
-      if (evictedVerified || cached?.verified == true) _saveUrlCache();
+      if (cached?.verified == true) _saveUrlCache(key: key);
     }
     _remember(track);
     if (!_closed &&
@@ -2532,7 +2801,7 @@ class XmlyClient {
         identical(_urls[key], entry)) {
       entry.authorizedTrack = track;
       entry.requiresReward = reward != null;
-      if (entry.verified) _saveUrlCache();
+      if (entry.verified) _saveUrlCache(key: key);
     }
     return await _resolvedAudio(entry, track, reward != null);
   }
@@ -2574,7 +2843,7 @@ class XmlyClient {
               entry.uri = validated;
               entry.deadline = deadline;
               entry.verified = true;
-              _saveUrlCache();
+              _saveUrlCache(key: key);
             }
           }
           return deadline;
@@ -2825,7 +3094,7 @@ class XmlyClient {
     _urlEpoch++;
     _urls.remove(key);
     if (!_urlCacheLoaded) _urlLoadInvalidations.add(key);
-    _saveUrlCache(revoke: true);
+    _saveUrlCache(key: key);
   }
 
   void _invalidateUrls(String? number, {String? quality}) {
@@ -2851,8 +3120,12 @@ class XmlyClient {
           _urlLoadInvalidations.add(_urlKey(number, candidate));
         }
       }
+      for (final candidate in quality == null ? _qualities : [quality]) {
+        _saveUrlCache(key: _urlKey(number, candidate));
+      }
+      return;
     }
-    _saveUrlCache(revoke: true);
+    _saveUrlCache();
   }
 
   void invalidate([String? trackId]) {

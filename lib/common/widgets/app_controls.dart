@@ -4,11 +4,9 @@ import 'package:flutter/services.dart';
 import '../../services/app_log.dart';
 import '../theme.dart';
 
-/// A titled group of rows on a neutral well.
-///
-/// Sheets and secondary pages previously stacked white cards on a tinted page,
-/// which produced the "card inside a card" look. A group is a single #F4F5F7
-/// well on the white canvas, with 1px separators between rows and no shadow.
+/// A titled group of rows — a white card with a 1px hairline, matching the
+/// v7 design language "white stays clean, hierarchy comes from strokes".
+/// Rows are separated by 1px hairlines; no shadow, no tinted well.
 class AppGroup extends StatelessWidget {
   const AppGroup({
     required this.children,
@@ -38,7 +36,7 @@ class AppGroup extends StatelessWidget {
             thickness: 1,
             indent: 14,
             endIndent: 14,
-            color: palette.hairlineStrong.withValues(alpha: .7),
+            color: palette.hairline,
           ),
         );
       }
@@ -63,17 +61,19 @@ class AppGroup extends StatelessWidget {
                 ),
               ),
             ),
-          DecoratedBox(
-            decoration: BoxDecoration(
-              color: palette.sunken,
-              borderRadius: BorderRadius.circular(14),
+          // Material（而不是 DecoratedBox）：ListTile 的墨水与背景要画在
+          // 最近的 Material 上，否则 debug 下会抛
+          // “ListTile background color may be invisible” 断言并红屏。
+          Material(
+            color: palette.surface,
+            clipBehavior: Clip.antiAlias,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(AppMetric.radiusCard),
+              side: BorderSide(color: palette.hairline),
             ),
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(14),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: rows,
-              ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: rows,
             ),
           ),
           if (note != null)
@@ -191,7 +191,11 @@ class AppSegmentedControl<T> extends StatelessWidget {
   }
 }
 
-/// Row of compact choice chips; the selected one is filled with the accent.
+/// Single row of equal-width choice chips that always fill the available width.
+///
+/// The selected chip is filled with the accent). Labels scale down instead of
+/// wrapping, so five shortcuts always stay on one line on narrow phones and at
+/// large system font sizes.
 class AppChoiceChips extends StatelessWidget {
   const AppChoiceChips({
     required this.labels,
@@ -211,62 +215,64 @@ class AppChoiceChips extends StatelessWidget {
       "lib/common/widgets/app_controls.dart::AppChoiceChips.build",
     );
     final palette = AppPalette.of(context);
-    return Wrap(
-      spacing: 8,
-      runSpacing: 8,
+    return Row(
       children: [
-        for (var index = 0; index < labels.length; index++)
-          Semantics(
-            button: true,
-            selected: index == selected,
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: onSelected == null
-                  ? null
-                  : () {
-                      AppLog.instance.trace(
-                        "lib/common/widgets/app_controls.dart::AppChoiceChips.build.closure#1",
-                      );
-                      onSelected!(index);
-                    },
-              child: AnimatedContainer(
-                duration: const Duration(milliseconds: 140),
-                height: 32,
-                padding: const EdgeInsets.symmetric(horizontal: 13),
-                // Width follows the label: `alignment` would expand the chip to
-                // the full line width inside a Wrap.
-                decoration: BoxDecoration(
-                  color: index == selected
-                      ? palette.accentSoft
-                      : palette.raised,
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(
+        for (var index = 0; index < labels.length; index++) ...[
+          if (index > 0) const SizedBox(width: 7),
+          Expanded(
+            child: Semantics(
+              button: true,
+              selected: index == selected,
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: onSelected == null
+                    ? null
+                    : () {
+                        AppLog.instance.trace(
+                          "lib/common/widgets/app_controls.dart::AppChoiceChips.build.closure#1",
+                        );
+                        onSelected!(index);
+                      },
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 140),
+                  height: 36,
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                  decoration: BoxDecoration(
                     color: index == selected
-                        ? palette.accent.withValues(alpha: .45)
-                        : palette.hairlineStrong,
-                  ),
-                ),
-                child: Center(
-                  widthFactor: 1,
-                  child: Text(
-                    labels[index],
-                    maxLines: 1,
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      height: 1.2,
-                      fontWeight: index == selected
-                          ? FontWeight.w600
-                          : FontWeight.w500,
+                        ? palette.accentSoft
+                        : palette.raised,
+                    borderRadius: BorderRadius.circular(9),
+                    border: Border.all(
                       color: index == selected
-                          ? palette.accent
-                          : palette.textSecondary,
-                      fontFeatures: const [FontFeature.tabularFigures()],
+                          ? palette.accent.withValues(alpha: .45)
+                          : palette.hairlineStrong,
+                    ),
+                  ),
+                  child: Center(
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        labels[index],
+                        maxLines: 1,
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          height: 1.2,
+                          fontWeight: index == selected
+                              ? FontWeight.w600
+                              : FontWeight.w500,
+                          color: index == selected
+                              ? palette.accent
+                              : palette.textSecondary,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
                     ),
                   ),
                 ),
               ),
             ),
           ),
+        ],
       ],
     );
   }
@@ -342,7 +348,7 @@ class AppFieldRow extends StatelessWidget {
   }
 }
 
-/// 1-second stepper with an inline editable value, plus 0–120s presets.
+/// 1-second stepper with an inline editable value, plus 0–90s quick presets.
 ///
 /// The previous implementation wrapped a [TextFormField] with a floating label
 /// inside a shrunk card; on 360dp the label escaped its box and overlapped the
@@ -356,9 +362,10 @@ class AppSecondsStepper extends StatefulWidget {
     required this.min,
     required this.max,
     required this.onChanged,
-    this.presets = const [0, 15, 30, 60, 90, 120],
+    this.presets = const [0, 15, 30, 60, 90],
     this.enabled = true,
-    this.focusKey,
+    this.captionActionLabel,
+    this.onCaptionAction,
     super.key,
   });
 
@@ -372,7 +379,11 @@ class AppSecondsStepper extends StatefulWidget {
   /// Preset values in seconds; 0 renders as 不跳过.
   final List<int> presets;
   final bool enabled;
-  final Key? focusKey;
+
+  /// Inline link on the caption line, e.g. 恢复继承. Kept on one line so the
+  /// row height never changes when it appears or disappears.
+  final String? captionActionLabel;
+  final VoidCallback? onCaptionAction;
 
   @override
   State<AppSecondsStepper> createState() {
@@ -524,17 +535,55 @@ class _AppSecondsStepperState extends State<AppSecondsStepper> {
           ),
         ),
         const SizedBox(height: 3),
-        Text(
-          _invalid ? '请输入 ${widget.min}–${widget.max} 之间的秒数' : widget.caption,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: TextStyle(
-            fontSize: 11.5,
-            height: 1.3,
-            color: _invalid ? palette.accent : palette.textFaint,
-            fontFeatures: const [FontFeature.tabularFigures()],
+        if (_invalid)
+          Text(
+            '请输入 ${widget.min}–${widget.max} 之间的秒数',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 11.5,
+              height: 1.3,
+              color: palette.accent,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          )
+        else
+          Row(
+            children: [
+              Flexible(
+                child: Text(
+                  widget.caption,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    height: 1.3,
+                    color: palette.textFaint,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ),
+              if (widget.captionActionLabel != null)
+                GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: widget.onCaptionAction,
+                  child: Padding(
+                    padding: const EdgeInsets.only(left: 6),
+                    child: Text(
+                      widget.captionActionLabel!,
+                      maxLines: 1,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        height: 1.3,
+                        fontWeight: FontWeight.w500,
+                        color: palette.accent,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ),
+                ),
+            ],
           ),
-        ),
       ],
     );
     final stepper = Row(
@@ -570,7 +619,6 @@ class _AppSecondsStepperState extends State<AppSecondsStepper> {
             children: [
               Expanded(
                 child: TextField(
-                  key: widget.focusKey,
                   controller: _controller,
                   focusNode: _focus,
                   enabled: enabled,

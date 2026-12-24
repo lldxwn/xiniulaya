@@ -100,15 +100,19 @@ class _SettingsPageState extends State<SettingsPage> {
     (title: '关于', icon: Icons.info_outline, section: _SettingsSection.about),
   ];
 
-  Widget _detail(_SettingsSection section) {
+  Widget _detail(_SettingsSection section, {bool embedded = false}) {
     AppLog.instance.trace(
       "lib/pages/settings_page.dart::_SettingsPageState._detail",
     );
     return switch (section) {
       _SettingsSection.download => DownloadSettingsPage(
         runtime: widget.runtime,
+        embedded: embedded,
       ),
-      _SettingsSection.media => MediaSettingsPage(runtime: widget.runtime),
+      _SettingsSection.media => MediaSettingsPage(
+        runtime: widget.runtime,
+        embedded: embedded,
+      ),
       _SettingsSection.playback => PlaybackSettingsPage(
         runtime: widget.runtime,
         embedded: true,
@@ -120,10 +124,12 @@ class _SettingsPageState extends State<SettingsPage> {
         onChanged: widget.runtime.changed,
         updates: widget.runtime,
         queryQuota: widget.runtime.ledger.queryQuota,
+        embedded: embedded,
       ),
       _SettingsSection.backup => BackupPage(
         runtime: widget.runtime,
         onChanged: widget.appearance.reload,
+        embedded: embedded,
       ),
       _SettingsSection.appearance => _AppearanceSettings(
         appearance: widget.appearance,
@@ -131,6 +137,7 @@ class _SettingsPageState extends State<SettingsPage> {
       ),
       _SettingsSection.developer => DeveloperSettingsPage(
         runtime: widget.runtime,
+        embedded: embedded,
       ),
       _SettingsSection.about => _AboutSettings(updates: widget.updates),
     };
@@ -156,9 +163,12 @@ class _SettingsPageState extends State<SettingsPage> {
             AppLog.instance.trace(
               "lib/pages/settings_page.dart::_SettingsPageState._open.closure#2",
             );
-            return Scaffold(
-              appBar: AppTopBar(title: title),
-              body: SafeArea(child: _detail(section)),
+            // 每个设置子页拥有独立的消息容器，提示随页面一起销毁，不带到上一级。
+            return ScaffoldMessenger(
+              child: Scaffold(
+                appBar: AppTopBar(title: title),
+                body: SafeArea(child: _detail(section)),
+              ),
             );
           },
         ),
@@ -170,6 +180,69 @@ class _SettingsPageState extends State<SettingsPage> {
     AppLog.instance.trace(
       "lib/pages/settings_page.dart::_SettingsPageState._list",
     );
+    final palette = AppPalette.of(context);
+    final settings = widget.runtime.player.effectiveSettings;
+    final account = widget.runtime.accounts.primaryAccountId;
+    final speed = settings.speed == settings.speed.roundToDouble()
+        ? settings.speed.toStringAsFixed(1)
+        : settings.speed.toStringAsFixed(2).replaceFirst(RegExp(r'0$'), '');
+    final brightness = switch (widget.appearance.themeMode) {
+      ThemeMode.light => '浅色',
+      ThemeMode.dark => widget.appearance.oledBlack ? 'OLED 纯黑' : '深色',
+      ThemeMode.system => '跟随系统',
+    };
+    // v7 第15屏：九组、三块分区，每行一句副标题 + 行尾当前值。
+    Widget group(List<Widget> rows) {
+      return Container(
+        decoration: BoxDecoration(
+          color: palette.raised,
+          border: Border.all(color: palette.hairline),
+          borderRadius: BorderRadius.circular(14),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: Column(
+          children: [
+            for (var i = 0; i < rows.length; i++) ...[
+              if (i > 0)
+                Divider(height: 1, thickness: 1, color: palette.hairline),
+              rows[i],
+            ],
+          ],
+        ),
+      );
+    }
+
+    Widget block(String label) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 6),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 9.5,
+            letterSpacing: .7,
+            color: palette.textFaint,
+          ),
+        ),
+      );
+    }
+
+    Widget row(int index, {required String subtitle, String value = ''}) {
+      final item = _items[index];
+      return _SettingsRow(
+        icon: item.icon,
+        label: item.title,
+        subtitle: subtitle,
+        value: value,
+        selected: wide && item.section == _section,
+        showChevron: !wide,
+        onTap: () {
+          AppLog.instance.trace(
+            "lib/pages/settings_page.dart::_SettingsPageState._list.closure#1",
+          );
+          _open(item.section, item.title, wide);
+        },
+      );
+    }
 
     return ListView(
       padding: const EdgeInsets.fromLTRB(
@@ -179,21 +252,61 @@ class _SettingsPageState extends State<SettingsPage> {
         AppMetric.dockClearance,
       ),
       children: [
-        for (final item in _items)
-          _SettingsRow(
-            icon: item.icon,
-            label: item.title,
-            selected: wide && item.section == _section,
-            showChevron: !wide,
-            onTap: () {
-              AppLog.instance.trace(
-                "lib/pages/settings_page.dart::_SettingsPageState._list.closure#1",
-              );
-              _open(item.section, item.title, wide);
-            },
+        block('内容与播放'),
+        group([
+          row(
+            0,
+            subtitle: '多账号、听时、登录方式',
+            value: account == null ? '未登录' : '已登录',
           ),
+          row(1, subtitle: '目录、并发、音质、电池优化'),
+          row(
+            3,
+            subtitle: '倍速、跳过片头片尾、同步',
+            value: '$speed× · ${_loopLabel(settings.loopMode)}',
+          ),
+          row(2, subtitle: '转码格式、码率、标签', value: _mediaSummary()),
+        ]),
+        block('界面'),
+        group([
+          row(
+            4,
+            subtitle: '热搜、推荐偏好',
+            value: widget.runtime.showHotWords ? '显示热搜' : '已隐藏',
+          ),
+          row(5, subtitle: '主题、主题色、字号', value: '$brightness · 朱砂'),
+        ]),
+        block('数据'),
+        group([
+          row(6, subtitle: '导出账号与听到哪，可恢复'),
+          row(7, subtitle: '运行日志、错误报告', value: '普通'),
+          row(8, subtitle: '版本与检查更新'),
+        ]),
       ],
     );
+  }
+
+  String _mediaSummary() {
+    final settings = widget.runtime.storage.state['settings'];
+    if (settings is Map && settings['media'] is Map) {
+      final media = settings['media'] as Map;
+      final format = media['format'];
+      if (format is String && format != 'original') {
+        final bitrate = media['bitrateKbps'];
+        final suffix = bitrate is int ? ' $bitrate kbps' : '';
+        return '${format.toUpperCase()}$suffix';
+      }
+    }
+    return '原格式';
+  }
+
+  String _loopLabel(String mode) {
+    return switch (mode) {
+      'single' => '单集循环',
+      'all' => '列表循环',
+      'shuffle' => '随机播放',
+      _ => '顺序播放',
+    };
   }
 
   @override
@@ -218,7 +331,7 @@ class _SettingsPageState extends State<SettingsPage> {
           children: [
             SizedBox(width: 240, child: _list(true)),
             VerticalDivider(width: 1, color: AppPalette.of(context).hairline),
-            Expanded(child: _detail(_section)),
+            Expanded(child: _detail(_section, embedded: true)),
           ],
         );
       },
@@ -386,6 +499,37 @@ class _AppearanceSettingsState extends State<_AppearanceSettings> {
     (label: '粉色', color: Color(0xFF994568)),
   ];
 
+  Widget _choiceChip(
+    AppPalette palette, {
+    Key? key,
+    required String label,
+    required bool selected,
+    required VoidCallback onTap,
+    Widget? avatar,
+  }) {
+    return ChoiceChip(
+      key: key,
+      showCheckmark: false,
+      avatar: avatar,
+      label: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
+      selected: selected,
+      selectedColor: palette.accentSoft,
+      backgroundColor: palette.raised,
+      disabledColor: palette.raised,
+      side: BorderSide(
+        color: selected ? palette.accent : palette.hairlineStrong,
+        width: selected ? 1.4 : 1,
+      ),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+      labelStyle: TextStyle(
+        fontSize: 12.5,
+        fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+        color: selected ? palette.accent : palette.textSecondary,
+      ),
+      onSelected: (_) => onTap(),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     AppLog.instance.trace(
@@ -430,15 +574,11 @@ class _AppearanceSettingsState extends State<_AppearanceSettings> {
                         (label: '浅色', mode: ThemeMode.light),
                         (label: '深色', mode: ThemeMode.dark),
                       ])
-                        ChoiceChip(
-                          showCheckmark: false,
-                          label: Text(
-                            option.label,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
+                        _choiceChip(
+                          palette,
+                          label: option.label,
                           selected: appearance.themeMode == option.mode,
-                          onSelected: (_) {
+                          onTap: () {
                             AppLog.instance.trace(
                               "lib/pages/settings_page.dart::_AppearanceSettingsState.build.closure#1.closure#1",
                             );
@@ -480,19 +620,15 @@ class _AppearanceSettingsState extends State<_AppearanceSettings> {
                       runSpacing: 8,
                       children: [
                         for (final option in _colors)
-                          ChoiceChip(
-                            showCheckmark: false,
-                            label: Text(
-                              option.label,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
+                          _choiceChip(
+                            palette,
+                            label: option.label,
                             avatar: CircleAvatar(
                               backgroundColor: option.color,
                               radius: 8,
                             ),
                             selected: appearance.seedColor == option.color,
-                            onSelected: (_) {
+                            onTap: () {
                               AppLog.instance.trace(
                                 "lib/pages/settings_page.dart::_AppearanceSettingsState.build.closure#1.closure#3",
                               );
@@ -506,11 +642,25 @@ class _AppearanceSettingsState extends State<_AppearanceSettings> {
                               appearance.seedColor = option.color;
                             },
                           ),
-                        ChoiceChip(
+                        _choiceChip(
+                          palette,
                           key: const ValueKey('customThemeColor'),
-                          showCheckmark: false,
-                          avatar: const Icon(Icons.colorize_outlined, size: 18),
-                          label: const Text('自定义'),
+                          avatar: Icon(
+                            Icons.colorize_outlined,
+                            size: 18,
+                            color:
+                                (_editingColor ||
+                                    !_colors.any((option) {
+                                      AppLog.instance.trace(
+                                        "lib/pages/settings_page.dart::_AppearanceSettingsState.build.closure#1.closure#4",
+                                      );
+                                      return option.color ==
+                                          appearance.seedColor;
+                                    }))
+                                ? palette.accent
+                                : palette.textSecondary,
+                          ),
+                          label: '自定义',
                           selected:
                               _editingColor ||
                               !_colors.any((option) {
@@ -519,7 +669,7 @@ class _AppearanceSettingsState extends State<_AppearanceSettings> {
                                 );
                                 return option.color == appearance.seedColor;
                               }),
-                          onSelected: (_) {
+                          onTap: () {
                             AppLog.instance.trace(
                               "lib/pages/settings_page.dart::_AppearanceSettingsState.build.closure#1.closure#5",
                             );
@@ -646,11 +796,13 @@ class _SettingsGroup extends StatelessWidget {
   }
 }
 
-/// A 52dp navigation row: optional 18dp glyph, 15/textPrimary label and an
-/// 18dp chevron.
+/// v7 `.kv`：50dp 行，26×26 圆角图标底，12.5/500 标题 + 9.5 副标题，
+/// 行尾 11/ink3 当前值。九组总览里“当前值不进二级就能看到”靠的就是这一列。
 class _SettingsRow extends StatelessWidget {
   const _SettingsRow({
     required this.label,
+    this.subtitle,
+    this.value,
     this.icon,
     this.selected = false,
     this.showChevron = true,
@@ -658,6 +810,8 @@ class _SettingsRow extends StatelessWidget {
   });
 
   final String label;
+  final String? subtitle;
+  final String? value;
   final IconData? icon;
   final bool selected;
   final bool showChevron;
@@ -668,49 +822,99 @@ class _SettingsRow extends StatelessWidget {
     AppLog.instance.trace("lib/pages/settings_page.dart::_SettingsRow.build");
 
     final palette = AppPalette.of(context);
-    final radius = BorderRadius.circular(AppMetric.radiusRow);
     final icon = this.icon;
     final onTap = this.onTap;
+    final subtitle = this.subtitle;
+    final value = this.value;
     return Semantics(
       selected: selected,
       button: onTap != null,
       child: Material(
         color: selected ? palette.accentSoft : Colors.transparent,
-        borderRadius: radius,
         child: InkWell(
           onTap: onTap,
-          borderRadius: radius,
           child: ConstrainedBox(
-            constraints: const BoxConstraints(minHeight: 52),
+            constraints: const BoxConstraints(minHeight: 50),
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 8),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
               child: Row(
                 children: [
                   if (icon != null) ...[
-                    Icon(
-                      icon,
-                      size: 18,
-                      color: selected ? palette.accent : palette.textSecondary,
-                    ),
-                    const SizedBox(width: 12),
-                  ],
-                  Expanded(
-                    child: Text(
-                      label,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 15,
-                        fontWeight: FontWeight.w400,
-                        color: selected ? palette.accent : palette.textPrimary,
+                    Container(
+                      width: 26,
+                      height: 26,
+                      decoration: BoxDecoration(
+                        color: palette.sunken,
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Icon(
+                        icon,
+                        size: 15,
+                        color: selected
+                            ? palette.accent
+                            : palette.textSecondary,
                       ),
                     ),
+                    const SizedBox(width: 11),
+                  ],
+                  Expanded(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            height: 1.3,
+                            fontWeight: FontWeight.w500,
+                            color: selected
+                                ? palette.accent
+                                : palette.textPrimary,
+                          ),
+                        ),
+                        if (subtitle != null && subtitle.isNotEmpty)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 2),
+                            child: Text(
+                              subtitle,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 9.5,
+                                height: 1.55,
+                                color: palette.textFaint,
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
                   ),
+                  if (value != null && value.isNotEmpty)
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 132),
+                      child: Text(
+                        value,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.right,
+                        style: TextStyle(
+                          fontSize: 11,
+                          height: 1.4,
+                          color: palette.textFaint,
+                        ),
+                      ),
+                    ),
                   if (showChevron)
-                    Icon(
-                      Icons.chevron_right_rounded,
-                      size: 18,
-                      color: palette.textFaint,
+                    Padding(
+                      padding: const EdgeInsets.only(left: 4),
+                      child: Icon(
+                        Icons.chevron_right_rounded,
+                        size: 18,
+                        color: palette.textFaint,
+                      ),
                     ),
                 ],
               ),
@@ -779,45 +983,51 @@ class _AboutSettings extends StatelessWidget {
           ),
           children: [
             Padding(
-              padding: const EdgeInsets.only(bottom: 8),
-              child: Row(
+              padding: const EdgeInsets.fromLTRB(0, 22, 0, 16),
+              child: Column(
                 children: [
                   ClipRRect(
-                    borderRadius: BorderRadius.circular(AppMetric.radiusHero),
+                    borderRadius: BorderRadius.circular(20),
                     child: Image.asset(
-                      'assets/branding/xmplus.png',
-                      width: 60,
-                      height: 60,
+                      'assets/branding/logo.png',
+                      width: 76,
+                      height: 76,
                     ),
                   ),
-                  const SizedBox(width: 16),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          '喜牛拉雅',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: AppType.emptyTitle(palette),
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          updates.versionLabel,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: palette.textFaint,
-                          ),
-                        ),
-                      ],
+                  const SizedBox(height: 12),
+                  Text(
+                    '喜牛拉雅',
+                    style: TextStyle(
+                      fontSize: 21,
+                      height: 1.3,
+                      fontWeight: FontWeight.w600,
+                      letterSpacing: .4,
+                      color: palette.textPrimary,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    updates.versionLabel,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 9,
+                      height: 1.4,
+                      color: palette.textFaint,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    '把想听的声音，留在耳朵边',
+                    style: TextStyle(
+                      fontSize: 10,
+                      height: 1.5,
+                      color: palette.textSecondary,
                     ),
                   ),
                 ],
               ),
             ),
-            const SizedBox(height: 24),
+            const SizedBox(height: 18),
             _SettingsGroup(
               title: '应用更新',
               child: Column(
@@ -910,12 +1120,12 @@ class _AboutSettings extends StatelessWidget {
                     ),
                   ListTile(
                     contentPadding: EdgeInsets.zero,
-                    title: const Text('官方发布页'),
+                    title: const Text('本项目基于以下开源项目定制'),
                     subtitle: const SelectableText(
                       'https://github.com/teikengstudio/XMPlus/releases/latest',
                     ),
                     trailing: IconButton(
-                      tooltip: '打开官方发布页',
+                      tooltip: '打开开源项目页面',
                       icon: const Icon(Icons.open_in_new),
                       onPressed: () {
                         AppLog.instance.trace(

@@ -12,6 +12,7 @@ import '../storage/app_storage.dart';
 import 'account_service.dart';
 import 'app_log.dart';
 import 'usage_ledger.dart';
+import 'album_title_store.dart';
 import 'download_paths.dart';
 import 'media_processor.dart';
 import 'file_paths.dart';
@@ -197,6 +198,7 @@ class DownloadBatch {
   final DateTime createdAt;
   final DownloadService owner;
   final DownloadAlbumJob? album;
+  bool _enqueued = false;
   String? get albumId {
     AppLog.instance.trace(
       "lib/services/download_service.dart::DownloadBatch.albumId.get",
@@ -342,6 +344,7 @@ class DownloadService {
   // Continue commands must observe the final snapshot after stopped workers drain.
   final Lock _queueCommands = Lock();
   final Lock _updates = Lock();
+  final Lock _verifyLock = Lock();
   final Map<String, Lock> _admissionOrder = {};
   final StreamController<void> _changes = StreamController<void>.broadcast();
   final Map<String, DownloadTask> _tasks = {};
@@ -353,6 +356,7 @@ class DownloadService {
   final Map<String, Completer<void>> _albumStops = {};
   final Set<String> _albumRechecks = {};
   final Set<String> _freshResolves = {};
+  final Map<String, String> _albumTitles = {};
   bool _loaded = false, _closed = false, _suspended = false;
   int _queueGeneration = 0;
   String? _priority;
@@ -378,6 +382,171 @@ class DownloadService {
     return _tasks[id] ?? (throw const XmlyException('task_missing', '下载任务不存在'));
   }
 
+  static bool _isCompletedOutput(DownloadTask item) {
+    return item.state == DownloadState.completed &&
+        !item.outputMissing &&
+        !item.outputDeleted &&
+        item.finalPath != null;
+  }
+
+  static bool _isInProgress(DownloadTask item) {
+    if (item.outputMissing || item.outputDeleted) return false;
+    return switch (item.state) {
+      DownloadState.queued ||
+      DownloadState.awaitingDebit ||
+      DownloadState.downloading ||
+      DownloadState.processing ||
+      DownloadState.paused => true,
+      _ => false,
+    };
+  }
+
+  /// Completed files count as downloaded on this device regardless of which
+  /// account (or anonymous playback) created them.
+  TrackDownloadStatus trackStatus(String trackId) {
+    var inProgress = false;
+    for (final item in _tasks.values) {
+      if (item.track.id != trackId) continue;
+      if (_isCompletedOutput(item)) return TrackDownloadStatus.downloaded;
+      if (item.state != DownloadState.cancelled && _isInProgress(item)) {
+        inProgress = true;
+      }
+    }
+    return inProgress
+        ? TrackDownloadStatus.downloading
+        : TrackDownloadStatus.none;
+  }
+
+  /// Re-checks only the recorded output files of the given tracks.
+  ///
+  /// Files are grouped by their parent folder and each folder is listed once,
+  /// so a whole album costs a single directory read instead of one stat per
+  /// episode. Content is never read or hashed. Unreadable folders fall back to
+  /// per-file checks, and unknown results leave the task untouched.
+  Future<void> verifyOutputs(Iterable<String> trackIds) {
+    return _verifyLock.synchronized(() async {
+      if (!_loaded || _closed) return;
+      final wanted = trackIds.toSet();
+      if (wanted.isEmpty) return;
+      final snapshot = <({String id, String path})>[];
+      for (final item in _tasks.values) {
+        if (!_isCompletedOutput(item)) continue;
+        if (!wanted.contains(item.track.id)) continue;
+        snapshot.add((id: item.id, path: item.finalPath!));
+      }
+      if (snapshot.isEmpty) return;
+      final groups = <String, List<({String id, String path})>>{};
+      for (final entry in snapshot) {
+        groups.putIfAbsent(p.dirname(entry.path), () => []).add(entry);
+      }
+      final missing = <({String id, String path})>[];
+      for (final group in groups.entries) {
+        Set<String>? names;
+        try {
+          names = <String>{};
+          await for (final child in Directory(
+            group.key,
+          ).list(followLinks: false)) {
+            names.add(p.basename(child.path));
+          }
+        } on FileSystemException catch (error) {
+          final code = error.osError?.errorCode;
+          names = code == 2 || code == 3 || code == 20 || code == 267
+              ? <String>{}
+              : null;
+        }
+        if (names != null) {
+          for (final item in group.value) {
+            if (!names.contains(p.basename(item.path))) missing.add(item);
+          }
+        } else {
+          for (final item in group.value) {
+            final exists = await _pathExistsStrict(item.path);
+            if (exists == false) missing.add(item);
+          }
+        }
+      }
+      if (missing.isEmpty) return;
+      await _updates.synchronized(() async {
+        final next = Map<String, DownloadTask>.from(_tasks);
+        var changed = false;
+        for (final entry in missing) {
+          final current = next[entry.id];
+          if (current == null ||
+              current.state != DownloadState.completed ||
+              current.finalPath != entry.path) {
+            continue;
+          }
+          next[entry.id] = _missingOutput(current);
+          changed = true;
+        }
+        if (!changed) return;
+        await _save(next);
+        _tasks
+          ..clear()
+          ..addAll(next);
+        _notify();
+      });
+    });
+  }
+
+  static Future<bool?> _pathExistsStrict(String path) async {
+    try {
+      final stat = await File(path).stat();
+      return stat.type == FileSystemEntityType.file;
+    } on FileSystemException catch (error) {
+      final code = error.osError?.errorCode;
+      if (code == 2 || code == 3 || code == 20 || code == 267) return false;
+      return null;
+    }
+  }
+
+  /// Rewrites persisted task locations after the download root was moved.
+  Future<void> relocateRoot(String from, String to) {
+    AppLog.instance.trace(
+      "lib/services/download_service.dart::DownloadService.relocateRoot",
+    );
+    return _updates.synchronized(() async {
+      final source = absoluteFilePath(from);
+      final target = absoluteFilePath(to);
+      if (p.equals(source, target)) return;
+      final next = <String, DownloadTask>{};
+      var changed = false;
+      for (final item in _tasks.values) {
+        String rewrite(String value) {
+          final path = absoluteFilePath(value);
+          if (p.equals(path, source)) return target;
+          if (p.isWithin(source, path)) {
+            return absoluteFilePath(
+              p.join(target, p.relative(path, from: source)),
+            );
+          }
+          return value;
+        }
+
+        final root = rewrite(item.rootDirectory);
+        final finalPath = item.finalPath == null
+            ? null
+            : rewrite(item.finalPath!);
+        if (root != item.rootDirectory || finalPath != item.finalPath) {
+          changed = true;
+          next[item.id] = item.copyWith(
+            rootDirectory: root,
+            finalPath: finalPath,
+          );
+        } else {
+          next[item.id] = item;
+        }
+      }
+      if (!changed) return;
+      await _save(next);
+      _tasks
+        ..clear()
+        ..addAll(next);
+      _notify();
+    });
+  }
+
   Future<void> load() {
     AppLog.instance.trace(
       "lib/services/download_service.dart::DownloadService.load",
@@ -390,6 +559,7 @@ class DownloadService {
       if (_loaded) return;
       if (_closed) throw const XmlyException('closed', '下载服务已关闭');
       final restored = <String, DownloadTask>{};
+      final restoredAlbums = <String, DownloadAlbumJob>{};
       try {
         for (final value in storage.state['downloads'] as List) {
           var item = DownloadTask.fromJson(
@@ -423,12 +593,36 @@ class DownloadService {
           final job = DownloadAlbumJob.fromJson(value as Map);
           if (job.state != 'completed' && job.state != 'cancelled')
             job.state = 'paused';
-          _albums[job.id] = job;
+          job.taskIds = job.taskIds.where(restored.containsKey).toList();
+          final existing = _unfinishedAlbum(
+            job.albumId,
+            job.accountIdentity,
+            job.rootDirectory,
+            job.settings,
+            source: restoredAlbums.values,
+          );
+          if (existing == null ||
+              job.state == 'completed' ||
+              job.state == 'cancelled') {
+            restoredAlbums[job.id] = job;
+          } else {
+            // Keep every child/receipt identity and every observed track,
+            // including removed children that must not be refilled on resume.
+            restoredAlbums[existing.id] = DownloadAlbumJob.fromJson({
+              ...existing.toJson(),
+              'total': existing.total > job.total ? existing.total : job.total,
+              'page': existing.page < job.page ? existing.page : job.page,
+              'taskIds': {...existing.taskIds, ...job.taskIds}.toList(),
+              'seen': {...existing.seen, ...job.seen}.toList(),
+              'error': null,
+            });
+          }
         }
       } catch (_) {
         throw const XmlyException('downloads_corrupt', '下载资料损坏，请恢复备份');
       }
-      await _save(restored);
+      await _save(restored, albums: restoredAlbums.values);
+      _albums.addAll(restoredAlbums);
       _tasks.addAll(restored);
       _option(storage.state['settings'] as Map, 'parallelism', 3, 1, 6);
       _loaded = true;
@@ -481,6 +675,63 @@ class DownloadService {
         if (entry.key != 'albumTags') entry.key: entry.value,
       'tags': tags,
     };
+  }
+
+  DownloadAlbumJob? _unfinishedAlbum(
+    String albumId,
+    String identity,
+    String root,
+    Map<String, dynamic> settings, {
+    Iterable<DownloadAlbumJob>? source,
+  }) {
+    AppLog.instance.trace(
+      'lib/services/download_service.dart::DownloadService._unfinishedAlbum',
+    );
+    final path = absoluteFilePath(root);
+    // Billing preview is transient; fold only this album's tag overrides into
+    // the identity so editing another album's tags cannot create a new job.
+    final effective = _taskSettings(settings, Track(id: '1', albumId: albumId))
+      ..remove('billingPreviewPending');
+    // ponytail: scan the short job list; index by identity if it grows large.
+    for (final job in source ?? _albums.values) {
+      if (job.state == 'completed' ||
+          job.state == 'cancelled' ||
+          job.albumId != albumId ||
+          job.accountIdentity != identity ||
+          !p.equals(absoluteFilePath(job.rootDirectory), path))
+        continue;
+      final previous = _taskSettings(
+        job.settings,
+        Track(id: '1', albumId: albumId),
+      )..remove('billingPreviewPending');
+      if (_sameSettings(previous, effective)) return job;
+    }
+    return null;
+  }
+
+  static bool _sameSettings(Object? first, Object? second) {
+    AppLog.instance.trace(
+      'lib/services/download_service.dart::DownloadService._sameSettings',
+    );
+    if (identical(first, second)) return true;
+    if (first is Map && second is Map) {
+      return first.length == second.length &&
+          first.keys.every((key) {
+            AppLog.instance.trace(
+              'lib/services/download_service.dart::DownloadService._sameSettings.closure#1',
+            );
+            return second.containsKey(key) &&
+                _sameSettings(first[key], second[key]);
+          });
+    }
+    if (first is List && second is List) {
+      if (first.length != second.length) return false;
+      for (var i = 0; i < first.length; i++) {
+        if (!_sameSettings(first[i], second[i])) return false;
+      }
+      return true;
+    }
+    return first == second;
   }
 
   /// Metadata and permission checks only. No media body is requested here.
@@ -603,6 +854,18 @@ class DownloadService {
       );
     }
     _ensureOpen();
+    final snapshot = DownloadTask(
+      id: 'preview',
+      accountIdentity: accountIdentity,
+      track: Track(id: '1'),
+      rootDirectory: absoluteFilePath(rootDirectory),
+      settings: settings,
+      createdAt: DateTime.now(),
+    ).settings;
+    if (_unfinishedAlbum(albumId, accountIdentity, rootDirectory, snapshot) !=
+        null) {
+      throw const XmlyException('task_busy', '此专辑已有未完成任务，请在下载列表中继续');
+    }
     await _checkRoot(rootDirectory, settings);
     final first = await _albumPage(accountIdentity, settings, albumId, 1);
     await _reconcileOutputs(
@@ -613,14 +876,6 @@ class DownloadService {
         return track.id;
       }).toSet(),
     );
-    final snapshot = DownloadTask(
-      id: 'preview',
-      accountIdentity: accountIdentity,
-      track: Track(id: '1'),
-      rootDirectory: absoluteFilePath(rootDirectory),
-      settings: settings,
-      createdAt: DateTime.now(),
-    ).settings;
     final job = DownloadAlbumJob(
       id: const Uuid().v4(),
       albumId: albumId,
@@ -663,7 +918,7 @@ class DownloadService {
     AppLog.instance.trace(
       "lib/services/download_service.dart::DownloadService._albumPage",
     );
-    return _retry(
+    return _retryRead(
       settings,
       () async {
         AppLog.instance.trace(
@@ -948,9 +1203,11 @@ class DownloadService {
       } on DownloadStopped {
         // No cursor is committed after this generation is stopped.
       } catch (error, stack) {
-        if (!allowed()) return;
+        if (!allowed() ||
+            error is XmlyException && error.code == 'request_cancelled') {
+          return;
+        }
         final expected = _expected(error);
-        if (!expected) AppLog.instance.requestUploadPrompt();
         if (!AppLog.instance.errorWasRecorded(error)) {
           AppLog.instance.write(
             expected ? AppLogLevel.warning : AppLogLevel.error,
@@ -960,6 +1217,7 @@ class DownloadService {
             error: error,
             stackTrace: stack,
             promptUser: !expected,
+            localOnly: error is XmlyException && error.code == 'paid_content',
           );
         }
         job.state = 'failed';
@@ -1332,8 +1590,14 @@ class DownloadService {
                   throw const XmlyException('insufficient_quota', '听时不足');
                 }
               }
+              final metadata = await _withAlbumListTitle(
+                client,
+                audio.track,
+                selection.track,
+                cancelled: cancelled,
+              );
               return DownloadBatchItem._(
-                _metadata(audio.track, selection.track),
+                metadata,
                 seconds,
                 expected,
                 selection.taskId,
@@ -1388,6 +1652,8 @@ class DownloadService {
               error: failure,
               stackTrace: failureStack,
               promptUser: !expected,
+              localOnly:
+                  failure is XmlyException && failure.code == 'paid_content',
             );
           }
         }
@@ -1555,6 +1821,7 @@ class DownloadService {
               'rejected',
               'usage_uncertain',
               'permission_denied',
+              'paid_content',
               'forbidden',
               'unauthorized',
               'quota_unavailable',
@@ -1647,6 +1914,22 @@ class DownloadService {
         _ensureOpen();
         if (generation != _queueGeneration) throw const DownloadStopped();
         if (allowed != null && !allowed()) throw const DownloadStopped();
+        if (batch._enqueued) {
+          throw const XmlyException('batch_invalid', '下载确认已使用，请重新选择下载');
+        }
+        final requestedAlbum = batch.album;
+        if (requestedAlbum != null) {
+          final existing = _unfinishedAlbum(
+            requestedAlbum.albumId,
+            requestedAlbum.accountIdentity,
+            requestedAlbum.rootDirectory,
+            requestedAlbum.settings,
+          );
+          if (allowed == null && _albums.containsKey(requestedAlbum.id) ||
+              existing != null && existing.id != requestedAlbum.id) {
+            throw const XmlyException('task_busy', '此专辑已有未完成任务，请在下载列表中继续');
+          }
+        }
         final next = Map<String, DownloadTask>.from(_tasks);
         final admitted = <DownloadTask>[];
         for (final item in batch.items) {
@@ -1693,6 +1976,9 @@ class DownloadService {
                   ? DownloadState.queued
                   : DownloadState.failed,
               error: item.error,
+              errorCode: item._failure is XmlyException
+                  ? item._failure.code
+                  : null,
             );
             next[id] = created;
             admitted.add(created);
@@ -1731,6 +2017,9 @@ class DownloadService {
               needsConfirmation: item.error != null,
               attemptedAccounts: item.attemptedAccounts,
               error: item.error,
+              errorCode: item._failure is XmlyException
+                  ? item._failure.code
+                  : null,
               retryAt: null,
               retryCount: 0,
             );
@@ -1787,6 +2076,7 @@ class DownloadService {
             ];
           });
         });
+        batch._enqueued = true;
         if (allowed != null) {
           for (final task in admitted) {
             _automaticGuards[task.id] = allowed;
@@ -2959,11 +3249,8 @@ class DownloadService {
         // The caller owns the stopped state and waits for this worker to drain.
       } catch (error, stack) {
         final normalized = identical(error, control._normalizedFailure);
-        _failure(
-          task(id),
-          normalized ? control._failureCause! : error,
-          normalized ? control._failureStack! : stack,
-        );
+        final cause = normalized ? control._failureCause! : error;
+        _failure(task(id), cause, normalized ? control._failureStack! : stack);
         final reason = _message(error);
         try {
           final changed =
@@ -2986,6 +3273,7 @@ class DownloadService {
                         : DownloadState.failed,
                     needsConfirmation: changed,
                     error: reason,
+                    errorCode: cause is XmlyException ? cause.code : null,
                     bytesPerSecond: 0,
                     processingFailed:
                         item.processingFailed ||
@@ -3011,6 +3299,7 @@ class DownloadService {
           final failed = item.copyWith(
             state: DownloadState.failed,
             error: reason,
+            errorCode: cause is XmlyException ? cause.code : null,
             bytesPerSecond: 0,
           );
           _state(failed, previous: item);
@@ -3408,6 +3697,7 @@ class DownloadService {
     Map<String, DownloadTask> values, {
     List<DownloadTask> removedTasks = const [],
     bool cancelPending = false,
+    Iterable<DownloadAlbumJob>? albums,
   }) {
     AppLog.instance.trace(
       "lib/services/download_service.dart::DownloadService._save",
@@ -3427,7 +3717,7 @@ class DownloadService {
           );
           return item.toJson();
         }).toList();
-        state['downloadAlbums'] = _albums.values.map((job) {
+        state['downloadAlbums'] = (albums ?? _albums.values).map((job) {
           AppLog.instance.trace(
             "lib/services/download_service.dart::DownloadService._save.closure#1.closure#1.closure#2",
           );
@@ -3539,22 +3829,91 @@ class DownloadService {
     }
   }
 
+  /// Album title comes from the catalogue/list entry the download started
+  /// from; single-track detail responses carry a much longer promotional
+  /// title and must never replace it. When the entry has no album title (for
+  /// example a one-off track download), fetch the album list title once.
+  Future<Track> _withAlbumListTitle(
+    XmlyClient client,
+    Track fresh,
+    Track selected, {
+    Future<void>? cancelled,
+  }) async {
+    final base = _metadata(fresh, selected);
+    final albumId = selected.albumId.isNotEmpty
+        ? selected.albumId
+        : fresh.albumId;
+    if (albumId.isEmpty) return base;
+    final remembered = AlbumTitleStore.instance.shortTitle(albumId);
+    if (remembered != null && remembered.isNotEmpty) return base;
+    if (selected.album.isNotEmpty) return base;
+    var title = _albumTitles[albumId];
+    if (title == null) {
+      try {
+        final page = await readRequests<AlbumPage>(
+          client,
+          const {},
+          () => client.album(albumId, page: 1, pageSize: 1),
+          cancelled: cancelled,
+        );
+        title =
+            AlbumTitleStore.instance.shortTitle(albumId) ??
+            page.album.title.trim();
+        if (title.isNotEmpty) _albumTitles[albumId] = title;
+      } catch (error, stack) {
+        if (!AppLog.instance.errorWasRecorded(error)) {
+          AppLog.instance.write(
+            AppLogLevel.warning,
+            'download',
+            '获取专辑列表标题失败',
+            data: {'albumId': albumId},
+            error: error,
+            stackTrace: stack,
+          );
+        }
+        return base;
+      }
+    }
+    if (title.isEmpty) return base;
+    return Track(
+      id: base.id,
+      title: base.title,
+      artist: base.artist,
+      album: title,
+      albumId: base.albumId,
+      duration: base.duration,
+      orderNo: base.orderNo,
+      episode: base.episode,
+      isPaid: base.isPaid,
+      isAuthorized: base.isAuthorized,
+      coverUrl: base.coverUrl,
+      albumCoverUrl: base.albumCoverUrl,
+      intro: base.intro,
+      raw: base.raw,
+    );
+  }
+
   static Track _metadata(Track fresh, Track selected) {
     AppLog.instance.trace(
       "lib/services/download_service.dart::DownloadService._metadata",
     );
+    final albumId = fresh.albumId.isEmpty ? selected.albumId : fresh.albumId;
+    final albumTitle =
+        AlbumTitleStore.instance.shortTitle(albumId) ??
+        (selected.album.isNotEmpty ? selected.album : fresh.album);
     return Track(
       id: fresh.id,
       title: fresh.title.isEmpty ? selected.title : fresh.title,
-      artist: fresh.artist.isEmpty ? selected.artist : fresh.artist,
-      album: fresh.album.isEmpty ? selected.album : fresh.album,
-      albumId: fresh.albumId.isEmpty ? selected.albumId : fresh.albumId,
+      artist: fresh.artist,
+      album: albumTitle,
+      albumId: albumId,
       duration: fresh.duration,
       orderNo: fresh.orderNo ?? selected.orderNo,
       episode: fresh.episode ?? selected.episode,
       isPaid: fresh.isPaid,
       isAuthorized: fresh.isAuthorized,
       coverUrl: fresh.coverUrl ?? selected.coverUrl,
+      albumCoverUrl: selected.albumCoverUrl ?? fresh.albumCoverUrl,
       intro: fresh.intro.isEmpty ? selected.intro : fresh.intro,
       raw: {
         ...fresh.raw,
@@ -3594,10 +3953,31 @@ class DownloadService {
       );
     }
 
+    return _retryRead(
+      settings,
+      read,
+      control: control,
+      cancelled: cancelled,
+      checkpoint: checkpoint,
+    );
+  }
+
+  // Collect all attempts outside the local-only retry scope, including retries
+  // that span multiple accounts when reading an album page.
+  static Future<T> _retryRead<T>(
+    Map settings,
+    Future<T> Function() read, {
+    DownloadControl? control,
+    Future<void>? cancelled,
+    Future<void> Function()? checkpoint,
+  }) {
+    AppLog.instance.trace(
+      'lib/services/download_service.dart::DownloadService._retryRead',
+    );
     if (externallyRetried) return read();
     return HttpLogOperation.run('download_read', () async {
       AppLog.instance.trace(
-        'lib/services/download_service.dart::DownloadService.readRequests.closure#1',
+        'lib/services/download_service.dart::DownloadService._retryRead.closure#1',
       );
       try {
         return await _retry(
@@ -3679,11 +4059,14 @@ class DownloadService {
                   'login_required',
                   'login_expired',
                   'permission_denied',
+                  'paid_content',
                   'insufficient_quota',
                   'confirmation_changed',
                   'confirmation_required',
                   'usage_uncertain',
                   'receipt_required',
+                  'task_busy',
+                  'batch_invalid',
                 }.contains(cause.code))
           rethrow;
         var delay = retryDelay(attempt.clamp(0, 4), null);
@@ -3836,6 +4219,7 @@ class DownloadService {
           'receipt_required',
           'insufficient_quota',
           'content_removed',
+          'paid_content',
           'login_required',
           'login_expired',
           'original_account_required',
@@ -3873,6 +4257,7 @@ class DownloadService {
       error: error,
       stackTrace: stack,
       promptUser: !_expected(error),
+      localOnly: error is XmlyException && error.code == 'paid_content',
     );
   }
 
@@ -3895,6 +4280,8 @@ class DownloadService {
     }
     if (error is XmlyException) {
       switch (error.code) {
+        case 'paid_content':
+          return '付费内容，不可播放';
         case 'original_account_required':
           return '原任务含已确认或未知的扣时，请先登录并选择原账号继续';
         case 'confirmation_changed':

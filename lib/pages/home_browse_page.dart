@@ -291,8 +291,11 @@ class _HomeBrowsePageState extends State<HomeBrowsePage> {
             padding: EdgeInsets.only(top: _categories.isEmpty ? 8 : 4),
             child: AppChipBar(
               children: [
-                for (final sort
-                    in const {1: '综合', 2: '最近更新', 3: '最多播放'}.entries)
+                for (final sort in const {
+                  1: '综合',
+                  2: '最近更新',
+                  3: '最多播放',
+                }.entries)
                   AppChip(
                     key: ValueKey('browseSort${sort.key}'),
                     label: sort.value,
@@ -329,15 +332,17 @@ class _HomeBrowsePageState extends State<HomeBrowsePage> {
                   slivers: [
                     if (_albums.isNotEmpty)
                       SliverPadding(
-                        padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
-                        sliver: HomeAlbumSection(
-                          section: HomeSection(
-                            title: '专辑',
-                            albums: _albums,
-                            stats: _stats,
-                          ),
-                          showHeading: false,
-                          onOpenAlbum: widget.onOpenAlbum,
+                        padding: const EdgeInsets.symmetric(vertical: 8),
+                        sliver: SliverList.builder(
+                          itemCount: _albums.length,
+                          itemBuilder: (context, index) {
+                            final album = _albums[index];
+                            return HomeAlbumRow(
+                              album: album,
+                              stats: _stats[album.id],
+                              onTap: () => widget.onOpenAlbum(album),
+                            );
+                          },
                         ),
                       ),
                     if (_error != null)

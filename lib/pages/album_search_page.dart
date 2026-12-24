@@ -432,7 +432,7 @@ class _AlbumSearchPageState extends State<AlbumSearchPage> {
     return AppListRow(
       title: track.title,
       subtitle: meta,
-      coverUri: track.coverUrl ?? widget.album.coverUrl,
+      coverUri: track.displayCoverUrl ?? widget.album.coverUrl,
       titleMaxLines: 1,
       height: AppMetric.rowHeight,
       onTap: _workingTrack == null

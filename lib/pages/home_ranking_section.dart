@@ -6,7 +6,8 @@ import '../api/xmly_client.dart';
 import '../api/xmly_experience.dart';
 import '../api/xmly_ranking.dart';
 import '../common/theme.dart';
-import '../common/widgets/app_list_row.dart';
+import '../common/widgets/app_icon.dart';
+import '../common/widgets/logged_network_image.dart';
 import '../common/widgets/app_section_header.dart';
 import '../models/xmly_models.dart';
 import '../services/app_log.dart';
@@ -155,7 +156,7 @@ class _HomeRankingSectionState extends State<HomeRankingSection> {
 
     final ranking = _ranking;
     if (ranking != null && ranking.albums.isNotEmpty) {
-      final albums = ranking.albums.take(9).toList();
+      final albums = ranking.albums.take(7).toList();
       return SliverMainAxisGroup(
         slivers: [
           SliverToBoxAdapter(
@@ -173,13 +174,11 @@ class _HomeRankingSectionState extends State<HomeRankingSection> {
               );
 
               final album = albums[index];
-              return AppTrackRow(
+              return _HomeRankRow(
                 key: ValueKey(album.id),
-                rank: index + 1,
-                coverUri: album.coverUrl,
-                title: album.title,
-                subtitle: _meta(album, ranking.stats[album.id]),
-                height: AppMetric.rowHeightCover,
+                position: index + 1,
+                album: album,
+                stats: ranking.stats[album.id],
                 onTap: widget.onOpenAlbum == null
                     ? null
                     : () {
@@ -211,10 +210,7 @@ class _HomeRankingSectionState extends State<HomeRankingSection> {
                   )
                 else if (_error != null) ...[
                   Expanded(
-                    child: Text(
-                      _error!,
-                      style: AppType.listSubtitle(palette),
-                    ),
+                    child: Text(_error!, style: AppType.listSubtitle(palette)),
                   ),
                   TextButton(
                     key: const ValueKey('homeRankingRetry'),
@@ -230,19 +226,99 @@ class _HomeRankingSectionState extends State<HomeRankingSection> {
       ),
     );
   }
+}
 
-  /// One meta line: author, episode count and play count.
-  String _meta(Album album, HomeAlbumStats? stats) {
-    AppLog.instance.trace(
-      "lib/pages/home_ranking_section.dart::_HomeRankingSectionState._meta",
-    );
+/// v7 第03/04屏榜单行：18 宽序号、40 封面、主播 · 播放量，行尾 chev。
+class _HomeRankRow extends StatelessWidget {
+  const _HomeRankRow({
+    required this.position,
+    required this.album,
+    required this.stats,
+    required this.onTap,
+    super.key,
+  });
 
-    final details = [
+  final int position;
+  final Album album;
+  final HomeAlbumStats? stats;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
+    final top = position == 1;
+    final meta = [
       if (album.artist.isNotEmpty) album.artist,
-      if (album.total > 0) '${album.total} 集',
-      if (stats?.playCount != null) '${_count(stats!.playCount!)} 播放',
-    ];
-    return details.join(' · ');
+      if (stats?.playCount != null) '${_count(stats!.playCount!)}次播放',
+    ].join(' · ');
+    return InkWell(
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 7),
+        child: Row(
+          children: [
+            SizedBox(
+              width: 18,
+              child: Text(
+                '$position',
+                style: TextStyle(
+                  fontSize: 13,
+                  height: 1.2,
+                  fontWeight: top ? FontWeight.w700 : FontWeight.w500,
+                  color: top ? palette.accent : palette.textFaint,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+              ),
+            ),
+            const SizedBox(width: 10),
+            AppCoverImage(
+              uri: album.coverUrl,
+              size: 40,
+              borderRadius: BorderRadius.circular(8),
+              fallback: Icon(
+                Icons.album_outlined,
+                size: 18,
+                color: palette.textFaint,
+              ),
+            ),
+            const SizedBox(width: 11),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    album.title.isEmpty ? album.id : album.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      height: 1.3,
+                      fontWeight: FontWeight.w600,
+                      color: palette.textPrimary,
+                    ),
+                  ),
+                  if (meta.isNotEmpty) ...[
+                    const SizedBox(height: 3),
+                    Text(
+                      meta,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 9.5,
+                        height: 1.35,
+                        color: palette.textFaint,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            AppIcon('i-chev', size: 16, color: palette.textFaint),
+          ],
+        ),
+      ),
+    );
   }
 }
 

@@ -1,15 +1,25 @@
 package com.xiniulaya.app
 
-import android.net.Uri
-import android.provider.Settings
-import android.provider.DocumentsContract
+import android.Manifest
 import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
+import android.net.Uri
+import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Environment
 import android.os.StatFs
+import android.os.StrictMode
+import android.provider.DocumentsContract
+import android.provider.Settings
 import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
 import android.system.StructStat
+import android.widget.Toast
 import androidx.core.content.FileProvider
 import com.ryanheise.audioservice.AudioServiceActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -20,6 +30,10 @@ import java.io.FileDescriptor
 import java.io.EOFException
 import java.io.FileInputStream
 import java.io.OutputStream
+import java.security.MessageDigest
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : AudioServiceActivity() {
@@ -27,6 +41,11 @@ class MainActivity : AudioServiceActivity() {
     private var pendingLogExport: LogExport? = null
     private val updatePermissionRequest = 2104
     private var pendingUpdate: Pair<File, MethodChannel.Result>? = null
+    private val storageAccessRequest = 2105
+    private val storagePermissionRequest = 2106
+    private var pendingStorageAccess: MethodChannel.Result? = null
+    private val hashJobs = ConcurrentHashMap<String, AtomicBoolean>()
+    private val hashWorkers = Executors.newFixedThreadPool(2)
 
     private class LogExport(
         val result: MethodChannel.Result,
@@ -60,6 +79,58 @@ class MainActivity : AudioServiceActivity() {
                         "availableBytes" -> {
                             val path = requireNotNull(call.argument<String>("path"))
                             result.success(StatFs(File(path).canonicalPath).availableBytes)
+                        }
+                        "publicDownloadRoot" -> {
+                            val downloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                            result.success(File(downloads, "xiniulaya").absolutePath)
+                        }
+                        "hasStorageAccess" -> result.success(hasStorageAccess())
+                        "requestStorageAccess" -> {
+                            if (hasStorageAccess()) {
+                                result.success(true)
+                            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                check(pendingStorageAccess == null) { "存储权限请求尚未结束" }
+                                pendingStorageAccess = result
+                                try {
+                                    startActivityForResult(
+                                        Intent(
+                                            Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                                            Uri.parse("package:$packageName")
+                                        ),
+                                        storageAccessRequest
+                                    )
+                                } catch (error: Exception) {
+                                    pendingStorageAccess = null
+                                    try {
+                                        pendingStorageAccess = result
+                                        startActivityForResult(
+                                            Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION),
+                                            storageAccessRequest
+                                        )
+                                    } catch (fallbackError: Exception) {
+                                        pendingStorageAccess = null
+                                        result.success(false)
+                                    }
+                                }
+                            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                                check(pendingStorageAccess == null) { "存储权限请求尚未结束" }
+                                pendingStorageAccess = result
+                                requestPermissions(
+                                    arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE),
+                                    storagePermissionRequest
+                                )
+                            } else {
+                                result.success(true)
+                            }
+                        }
+                        "openDirectory" -> {
+                            val path = requireNotNull(call.argument<String>("path"))
+                            val directory = File(path).canonicalFile
+                            require(directory.isDirectory) { "下载目录不存在" }
+                            if (!openDirectoryInFileManager(directory)) {
+                                throw IllegalStateException("未找到可用的文件管理器")
+                            }
+                            result.success(null)
                         }
                         "openAudioFile" -> {
                             val path = requireNotNull(call.argument<String>("path"))
@@ -108,6 +179,7 @@ class MainActivity : AudioServiceActivity() {
                             }
                         }
                         "claimLogUploadPrompt" -> result.success(XMPlusApplication.claimLogUploadPrompt())
+                        "moveTaskToBack" -> result.success(moveTaskToBack(true))
                         "exportLogSnapshot" -> {
                             if (pendingLogExport != null) {
                                 result.error("log_export_pending", "日志导出尚未结束", null)
@@ -172,6 +244,375 @@ class MainActivity : AudioServiceActivity() {
                     }
                 }
             }
+        MethodChannel(messenger, "teikengstudio.xmplus/hash")
+            .setMethodCallHandler { call, result ->
+                val id = call.argument<String>("id")
+                if (id == null) {
+                    result.error("media_hash", "Missing hash job ID", null)
+                } else if (call.method == "cancel") {
+                    hashJobs[id]?.set(true)
+                    result.success(null)
+                } else if (call.method == "file" || call.method == "bytes") {
+                    if (hashWorkers.isShutdown) {
+                        result.error("media_hash", "Hash worker is shutting down", null)
+                        return@setMethodCallHandler
+                    }
+                    val cancelled = AtomicBoolean(false)
+                    hashJobs[id] = cancelled
+                    hashWorkers.execute {
+                        try {
+                            val digest = MessageDigest.getInstance("SHA-256")
+                            if (call.method == "file") {
+                                val file = File(requireNotNull(call.argument<String>("path")))
+                                require(file.isAbsolute && file.isFile) { "Hash source must be a file" }
+                                FileInputStream(file).use { input ->
+                                    val buffer = ByteArray(64 * 1024)
+                                    while (true) {
+                                        check(!cancelled.get()) { "Hash cancelled" }
+                                        val count = input.read(buffer)
+                                        if (count < 0) break
+                                        digest.update(buffer, 0, count)
+                                    }
+                                }
+                            } else {
+                                val bytes = requireNotNull(call.argument<ByteArray>("bytes"))
+                                require(bytes.size <= 1024 * 1024) { "Hash block exceeds one MiB" }
+                                check(!cancelled.get()) { "Hash cancelled" }
+                                digest.update(bytes)
+                            }
+                            check(!cancelled.get()) { "Hash cancelled" }
+                            val value = digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
+                            runOnUiThread { result.success(value) }
+                        } catch (error: Exception) {
+                            runOnUiThread { result.error("media_hash", error.message, null) }
+                        } finally {
+                            hashJobs.remove(id)
+                        }
+                    }
+                } else {
+                    result.notImplemented()
+                }
+            }
+    }
+
+    private fun hasStorageAccess(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Environment.isExternalStorageManager()
+        } else {
+            checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+        }
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == storagePermissionRequest) {
+            val pending = pendingStorageAccess
+            pendingStorageAccess = null
+            pending?.success(hasStorageAccess())
+        }
+    }
+
+    private val packageActivities = HashMap<String, List<ActivityInfo>>()
+
+    private fun openDirectoryInFileManager(directory: File): Boolean {
+        // Android 7+ turns file:// data passed to another app into a fatal
+        // FileUriExposedException. Several vendor file managers still only
+        // understand file:// folder URIs, so keep the exposure check from
+        // aborting the launch.
+        try {
+            StrictMode.setVmPolicy(StrictMode.VmPolicy.Builder().build())
+        } catch (_: Throwable) {
+        }
+        val intents = ArrayList<Intent>()
+        // The in-app DocumentsProvider only covers the legacy Android/data
+        // folder. Public Download directories use the system ExternalStorage
+        // provider and vendor file managers with a plain file path.
+        providerDirectoryIntent(directory)?.let { intents.add(it) }
+        intents.addAll(vendorDirectoryIntents(directory))
+        if (!isRestrictedDirectory(directory)) {
+            intents.add(Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(directoryDocumentUri(directory), DocumentsContract.Document.MIME_TYPE_DIR)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFolderExtras(directory.path)
+            })
+        }
+        intents.addAll(genericDirectoryIntents(directory))
+        for (intent in intents) {
+            if (tryStartActivity(intent)) return true
+        }
+        // Last resort: open the installed file manager itself and put the
+        // path on the clipboard instead of showing a dead-end path dialog.
+        for (intent in fileManagerHomeIntents()) {
+            if (tryStartActivity(intent)) {
+                copyDirectoryPath(directory.path)
+                Toast.makeText(
+                    this,
+                    "已复制目录路径，请在文件管理器中粘贴访问",
+                    Toast.LENGTH_LONG
+                ).show()
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun tryStartActivity(intent: Intent): Boolean {
+        return try {
+            startActivity(intent)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun providerDirectoryIntent(directory: File): Intent? {
+        val external = getExternalFilesDir(null) ?: return null
+        val root = try {
+            File(external, "XMPlus").canonicalFile
+        } catch (_: Exception) {
+            return null
+        }
+        val target = try {
+            directory.canonicalFile
+        } catch (_: Exception) {
+            return null
+        }
+        if (target != root && !target.path.startsWith(root.path + File.separator)) return null
+        val relative = if (target == root) {
+            ""
+        } else {
+            target.path.substring(root.path.length + 1).replace(File.separatorChar, '/')
+        }
+        val documentId = if (relative.isEmpty()) {
+            DownloadDocumentsProvider.ROOT_DOCUMENT_ID
+        } else {
+            "${DownloadDocumentsProvider.ROOT_DOCUMENT_ID}/$relative"
+        }
+        val uri = DocumentsContract.buildDocumentUri(
+            "$packageName${DownloadDocumentsProvider.AUTHORITY_SUFFIX}",
+            documentId
+        )
+        return Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, DocumentsContract.Document.MIME_TYPE_DIR)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+    }
+
+    private fun activitiesOf(pkg: String): List<ActivityInfo> {
+        return packageActivities.getOrPut(pkg) {
+            try {
+                packageManager.getPackageInfo(pkg, PackageManager.GET_ACTIVITIES)
+                    .activities
+                    ?.filter { it.exported && it.enabled }
+                    .orEmpty()
+            } catch (_: Exception) {
+                emptyList()
+            }
+        }
+    }
+
+    private fun isPackageInstalled(pkg: String): Boolean {
+        return try {
+            packageManager.getPackageInfo(pkg, 0)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun hasExportedActivity(pkg: String, className: String): Boolean {
+        return activitiesOf(pkg).any { it.name == className }
+    }
+
+    private fun Intent.addFolderExtras(path: String) {
+        putExtra("org.openintents.extra.ABSOLUTE_PATH", path)
+        putExtra("path", path)
+        putExtra("file_path", path)
+        putExtra("filePath", path)
+        putExtra("curr_dir", path)
+        putExtra("current_dir", path)
+        putExtra("folder_path", path)
+    }
+
+    private fun vendorDirectoryIntents(directory: File): List<Intent> {
+        val path = directory.path
+        val result = ArrayList<Intent>()
+
+        fun addView(pkg: String, className: String) {
+            if (!hasExportedActivity(pkg, className)) return
+            if (result.any {
+                    it.component?.packageName == pkg && it.component?.className == className
+                }) return
+            result.add(Intent(Intent.ACTION_VIEW).apply {
+                component = ComponentName(pkg, className)
+                data = Uri.parse(path)
+                addFolderExtras(path)
+            })
+        }
+
+        fun addMatching(pkg: String, hints: List<String>) {
+            for (hint in hints) {
+                for (activity in activitiesOf(pkg)) {
+                    val simple = activity.name.substringAfterLast('.')
+                    if (simple.contains(hint, ignoreCase = true)) {
+                        addView(pkg, activity.name)
+                    }
+                }
+            }
+        }
+
+        // Xiaomi / Redmi / POCO (MIUI, HyperOS). FileActivity accepts the
+        // directory path directly as its data URI.
+        for (pkg in listOf("com.android.fileexplorer", "com.mi.android.globalFileexplorer")) {
+            if (!isPackageInstalled(pkg)) continue
+            addView(pkg, "com.android.fileexplorer.activity.FileActivity")
+            addView(pkg, "com.android.fileexplorer.FileExplorerTabActivity")
+            addView(pkg, "com.mi.android.globalFileexplorer.FileExplorerActivity")
+            addMatching(pkg, listOf("FileActivity", "FileExplorer", "FileBrowser"))
+        }
+
+        // Huawei / Honor (EMUI, HarmonyOS, MagicOS). The legacy StorageActivity
+        // reads curr_dir from an ACTION_MEDIA_EJECT intent; newer builds use
+        // their FileManager activity, which also receives the folder extras.
+        for (pkg in listOf("com.huawei.hidisk", "com.huawei.filemanager", "com.hihonor.filemanager")) {
+            if (!isPackageInstalled(pkg)) continue
+            for (className in listOf(
+                "com.huawei.hidisk.view.activity.category.StorageActivity",
+                "com.hihonor.filemanager.view.activity.category.StorageActivity",
+                "com.hihonor.filemanager.StorageActivity"
+            )) {
+                if (!hasExportedActivity(pkg, className)) continue
+                result.add(Intent("android.intent.action.MEDIA_EJECT").apply {
+                    component = ComponentName(pkg, className)
+                    addCategory(Intent.CATEGORY_DEFAULT)
+                    putExtra("curr_dir", path)
+                    putExtra("path", path)
+                    putExtra("org.openintents.extra.ABSOLUTE_PATH", path)
+                })
+            }
+            addMatching(pkg, listOf("StorageActivity", "LocalFileActivity"))
+            addMatching(pkg, listOf("FileManager", "MainActivity"))
+        }
+
+        // OPPO / OnePlus / realme (ColorOS, OxygenOS, realme UI).
+        for (pkg in listOf("com.coloros.filemanager", "com.oplus.filemanager", "com.oppo.filemanager")) {
+            if (!isPackageInstalled(pkg)) continue
+            addMatching(
+                pkg,
+                listOf("FileManagerActivity", "FileBrowserActivity", "FileCategoryActivity", "FileManager")
+            )
+            addMatching(pkg, listOf("MainActivity"))
+        }
+
+        // vivo / iQOO (OriginOS, Funtouch OS).
+        for (pkg in listOf("com.android.filemanager", "com.vivo.filemanager", "com.iqoo.filemanager")) {
+            if (!isPackageInstalled(pkg)) continue
+            addMatching(pkg, listOf("FileManagerActivity", "FileBrowserActivity", "FileManager"))
+            addMatching(pkg, listOf("MainActivity"))
+        }
+
+        // Samsung One UI.
+        if (isPackageInstalled("com.sec.android.app.myfiles")) {
+            addMatching("com.sec.android.app.myfiles", listOf("MainActivity", "Files"))
+        }
+        return result
+    }
+
+    private fun isRestrictedDirectory(directory: File): Boolean {
+        val path = directory.path
+        return path.contains("/Android/data/") || path.contains("/Android/obb/")
+    }
+
+    private fun genericDirectoryIntents(directory: File): List<Intent> {
+        val path = directory.path
+        val result = ArrayList<Intent>()
+        val restricted = isRestrictedDirectory(directory)
+        if (!restricted) {
+            result.add(Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(directoryDocumentUri(directory), DocumentsContract.Document.MIME_TYPE_DIR)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFolderExtras(path)
+            })
+        }
+        val fileUri = Uri.fromFile(directory)
+        for (mime in listOf("resource/folder", "inode/directory")) {
+            result.add(Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(fileUri, mime)
+                addFolderExtras(path)
+            })
+        }
+        return result
+    }
+
+    private fun fileManagerHomeIntents(): List<Intent> {
+        val result = ArrayList<Intent>()
+        val packages = listOf(
+            "com.android.fileexplorer",
+            "com.mi.android.globalFileexplorer",
+            "com.huawei.hidisk",
+            "com.huawei.filemanager",
+            "com.hihonor.filemanager",
+            "com.coloros.filemanager",
+            "com.oplus.filemanager",
+            "com.android.filemanager",
+            "com.vivo.filemanager",
+            "com.sec.android.app.myfiles",
+            "com.android.documentsui",
+            "com.google.android.documentsui"
+        )
+        for (pkg in packages) {
+            if (!isPackageInstalled(pkg)) continue
+            try {
+                packageManager.getLaunchIntentForPackage(pkg)?.let { result.add(it) }
+            } catch (_: Exception) {
+            }
+        }
+        result.add(Intent(Intent.ACTION_MAIN).apply {
+            addCategory(Intent.CATEGORY_APP_FILES)
+        })
+        return result
+    }
+
+    private fun copyDirectoryPath(path: String) {
+        try {
+            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            clipboard.setPrimaryClip(ClipData.newPlainText("下载目录", path))
+        } catch (_: Exception) {
+        }
+    }
+
+    /** Maps an external-storage directory to the system DocumentsProvider URI. */
+    private fun directoryDocumentUri(directory: File): Uri {
+        val external = Environment.getExternalStorageDirectory().canonicalFile
+        val path = directory.path
+        if (path == external.path) {
+            return DocumentsContract.buildDocumentUri(
+                "com.android.externalstorage.documents", "primary:"
+            )
+        }
+        if (path.startsWith(external.path + File.separator)) {
+            val relative = path.substring(external.path.length + 1)
+            return DocumentsContract.buildDocumentUri(
+                "com.android.externalstorage.documents", "primary:$relative"
+            )
+        }
+        if (path.startsWith("/storage/")) {
+            val parts = path.removePrefix("/storage/").split("/", limit = 2)
+            val volume = parts.firstOrNull().orEmpty()
+            if (volume.isNotEmpty() && volume != "emulated") {
+                val relative = if (parts.size > 1) parts[1] else ""
+                return DocumentsContract.buildDocumentUri(
+                    "com.android.externalstorage.documents", "$volume:$relative"
+                )
+            }
+        }
+        return DocumentsContract.buildDocumentUri(
+            "com.android.externalstorage.documents", "primary:"
+        )
     }
 
     private fun openUpdateInstaller(file: File) {
@@ -309,6 +750,12 @@ class MainActivity : AudioServiceActivity() {
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == storageAccessRequest) {
+            val pending = pendingStorageAccess
+            pendingStorageAccess = null
+            pending?.success(hasStorageAccess())
+            return
+        }
         if (requestCode == updatePermissionRequest) {
             val pending = pendingUpdate
             pendingUpdate = null
@@ -373,6 +820,9 @@ class MainActivity : AudioServiceActivity() {
     }
 
     override fun onDestroy() {
+        for (cancelled in hashJobs.values) cancelled.set(true)
+        // Drain queued jobs as cancelled so each Dart result is completed.
+        hashWorkers.shutdown()
         pendingUpdate?.second?.error("update_install", "安装授权已中断，请重试", null)
         pendingUpdate = null
         pendingLogExport?.let {
@@ -380,6 +830,8 @@ class MainActivity : AudioServiceActivity() {
             it.result.error("log_export_destroyed", "Activity 已销毁，日志导出未完成", null)
         }
         pendingLogExport = null
+        pendingStorageAccess?.success(false)
+        pendingStorageAccess = null
         super.onDestroy()
     }
 }
