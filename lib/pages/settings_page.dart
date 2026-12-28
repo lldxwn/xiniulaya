@@ -1039,39 +1039,11 @@ class _AboutSettings extends StatelessWidget {
                     value: updates.autoCheck,
                     onChanged: updates.setAutoCheck,
                   ),
-                  ListTile(
+                  const ListTile(
                     contentPadding: EdgeInsets.zero,
-                    leading: const Icon(Icons.cloud_download_outlined),
-                    title: const Text('更新源'),
-                    subtitle: updates.source == UpdateSource.automatic
-                        ? const Text('优先 GitHub，连接超时切换莘应用')
-                        : null,
-                    trailing: DropdownButton<UpdateSource>(
-                      value: updates.source,
-                      underline: const SizedBox.shrink(),
-                      items: const [
-                        DropdownMenuItem(
-                          value: UpdateSource.automatic,
-                          child: Text('默认'),
-                        ),
-                        DropdownMenuItem(
-                          value: UpdateSource.github,
-                          child: Text('GitHub'),
-                        ),
-                        DropdownMenuItem(
-                          value: UpdateSource.xin,
-                          child: Text('莘应用'),
-                        ),
-                      ],
-                      onChanged: updates.checking
-                          ? null
-                          : (value) {
-                              AppLog.instance.trace(
-                                "lib/pages/settings_page.dart::_AboutSettings.build.closure#1.closure#1",
-                              );
-                              if (value != null) updates.setSource(value);
-                            },
-                    ),
+                    leading: Icon(Icons.cloud_download_outlined),
+                    title: Text('更新源'),
+                    trailing: Text('GitHub'),
                   ),
                   ListTile(
                     contentPadding: EdgeInsets.zero,
@@ -1120,12 +1092,12 @@ class _AboutSettings extends StatelessWidget {
                     ),
                   ListTile(
                     contentPadding: EdgeInsets.zero,
-                    title: const Text('本项目基于以下开源项目定制'),
+                    title: const Text('官方发布页'),
                     subtitle: const SelectableText(
-                      'https://github.com/teikengstudio/XMPlus/releases/latest',
+                      'https://github.com/lldxwn/xiniulaya/releases/latest',
                     ),
                     trailing: IconButton(
-                      tooltip: '打开开源项目页面',
+                      tooltip: '打开官方发布页',
                       icon: const Icon(Icons.open_in_new),
                       onPressed: () {
                         AppLog.instance.trace(
@@ -1133,7 +1105,7 @@ class _AboutSettings extends StatelessWidget {
                         );
                         _openContact(
                           context,
-                          'https://github.com/teikengstudio/XMPlus/releases/latest',
+                          'https://github.com/lldxwn/xiniulaya/releases/latest',
                         );
                       },
                     ),
@@ -1148,29 +1120,10 @@ class _AboutSettings extends StatelessWidget {
                 children: [
                   ListTile(
                     contentPadding: EdgeInsets.zero,
-                    leading: const Icon(Icons.send_outlined),
-                    title: const Text('Telegram'),
-                    subtitle: const SelectableText(
-                      'https://t.me/+csbfHjIyqkoyNDA1',
-                    ),
-                    trailing: IconButton(
-                      tooltip: '打开 Telegram',
-                      icon: const Icon(Icons.open_in_new),
-                      onPressed: () {
-                        AppLog.instance.trace(
-                          "lib/pages/settings_page.dart::_AboutSettings.build.closure#1.closure#4",
-                        );
-
-                        _openContact(context, 'https://t.me/+csbfHjIyqkoyNDA1');
-                      },
-                    ),
-                  ),
-                  ListTile(
-                    contentPadding: EdgeInsets.zero,
                     leading: const Icon(Icons.code),
                     title: const Text('GitHub'),
                     subtitle: const SelectableText(
-                      'https://github.com/teikengstudio/xmplus',
+                      'https://github.com/lldxwn/xiniulaya',
                     ),
                     trailing: IconButton(
                       tooltip: '打开 GitHub',
@@ -1181,7 +1134,7 @@ class _AboutSettings extends StatelessWidget {
                         );
                         _openContact(
                           context,
-                          'https://github.com/teikengstudio/xmplus',
+                          'https://github.com/lldxwn/xiniulaya',
                         );
                       },
                     ),
@@ -1220,7 +1173,7 @@ class _AboutSettings extends StatelessWidget {
                 );
                 showLicensePage(
                   context: context,
-                  applicationName: 'XMPlus',
+                  applicationName: '喜牛拉雅',
                   applicationVersion: updates.packageInfo?.version,
                 );
               },
@@ -1244,7 +1197,7 @@ class _AboutSettings extends StatelessWidget {
                       if (!await launchUrl(
                         Uri.https(
                           'github.com',
-                          '/teikengstudio/XMPlus/tree/$ref/licenses/android',
+                          '/lldxwn/xiniulaya/tree/$ref/licenses/android',
                         ),
                         mode: LaunchMode.externalApplication,
                       )) {

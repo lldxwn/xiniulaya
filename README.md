@@ -63,6 +63,11 @@ Windows 构建说明见 `licenses/native/SOURCE-MATERIALS-INCOMPLETE.txt`。
 
 完整记录见 [CHANGELOG.md](CHANGELOG.md)。
 
+### v1.5.15
+
+- 设置页恢复「官方发布页」入口并指向本仓库，移除 Telegram 联系方式，GitHub、许可与来源、日志反馈地址统一改为本仓库。
+- 应用更新源固定为 GitHub，移除「莘应用」更新源；检查更新读取本仓库最新正式 Release，安装包命名统一为 `xiniulaya-<版本>-arm64.apk`。
+
 ### v1.5.14
 
 - 账号卡片优先显示用户昵称，获取失败时回退显示账号 UID。

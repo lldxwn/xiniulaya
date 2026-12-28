@@ -161,7 +161,7 @@ class MainActivity : AudioServiceActivity() {
                             val file = requested.canonicalFile
                             val root = File(filesDir, "updates").canonicalFile
                             require(file.parentFile == root && file.isFile &&
-                                file.name.matches(Regex("XMPlus-[0-9]+\\.[0-9]+\\.[0-9]+-android-(arm64-v8a|armeabi-v7a|x86_64)\\.apk"))) {
+                                file.name.matches(Regex("xiniulaya-[0-9]+\\.[0-9]+\\.[0-9]+-(arm64|armeabi-v7a|x86_64)\\.apk"))) {
                                 "安装包无效，请重新下载"
                             }
                             if (packageManager.canRequestPackageInstalls()) {
