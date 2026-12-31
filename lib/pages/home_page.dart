@@ -1033,6 +1033,14 @@ class _ContinueCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final player = runtime.player;
+    return StreamBuilder<void>(
+      stream: player.progressChanges,
+      builder: (context, _) => _buildCard(context),
+    );
+  }
+
+  Widget _buildCard(BuildContext context) {
+    final player = runtime.player;
     final track = player.current;
     if (track == null) return const SizedBox.shrink();
     final palette = AppPalette.of(context);

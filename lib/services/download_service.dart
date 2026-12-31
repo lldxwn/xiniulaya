@@ -591,9 +591,19 @@ class DownloadService {
         for (final value
             in storage.state['downloadAlbums'] as List? ?? const []) {
           final job = DownloadAlbumJob.fromJson(value as Map);
-          if (job.state != 'completed' && job.state != 'cancelled')
-            job.state = 'paused';
           job.taskIds = job.taskIds.where(restored.containsKey).toList();
+          if (job.state == 'cancelled' ||
+              job.state == 'completed' &&
+                  job.taskIds.every((id) {
+                    AppLog.instance.trace(
+                      'lib/services/download_service.dart::DownloadService.load.closure#1.closure#1',
+                    );
+                    return restored[id]!.state == DownloadState.completed ||
+                        restored[id]!.state == DownloadState.cancelled;
+                  })) {
+            continue;
+          }
+          job.state = 'paused';
           final existing = _unfinishedAlbum(
             job.albumId,
             job.accountIdentity,
@@ -601,9 +611,7 @@ class DownloadService {
             job.settings,
             source: restoredAlbums.values,
           );
-          if (existing == null ||
-              job.state == 'completed' ||
-              job.state == 'cancelled') {
+          if (existing == null) {
             restoredAlbums[job.id] = job;
           } else {
             // Keep every child/receipt identity and every observed track,
@@ -1137,17 +1145,58 @@ class DownloadService {
           return;
         }
         if (job.page * xmlyAlbumPageSize >= job.total) {
-          job.state = 'completed';
-          await _updates.synchronized(() {
+          await _updates.synchronized(() async {
             AppLog.instance.trace(
               "lib/services/download_service.dart::DownloadService._advanceAlbum.closure#1.closure#1",
             );
-            return _save(_tasks);
+            await checkpoint();
+            final children = [
+              for (final id in job.taskIds)
+                if (_tasks[id] != null) _tasks[id]!,
+            ];
+            final failed = children.any((item) {
+              AppLog.instance.trace(
+                'lib/services/download_service.dart::DownloadService._advanceAlbum.closure#1.closure#1.closure#1',
+              );
+              return item.state == DownloadState.failed;
+            });
+            final paused = children.any((item) {
+              AppLog.instance.trace(
+                'lib/services/download_service.dart::DownloadService._advanceAlbum.closure#1.closure#1.closure#2',
+              );
+              return item.state == DownloadState.paused;
+            });
+            final next = DownloadAlbumJob.fromJson(job.toJson())
+              ..state = failed
+                  ? 'failed'
+                  : paused
+                  ? 'paused'
+                  : 'completed'
+              ..error = failed
+                  ? '部分声音下载失败，请重试'
+                  : paused
+                  ? '部分声音已暂停，请继续'
+                  : null;
+            await _save(
+              _tasks,
+              albums: [
+                for (final current in _albums.values)
+                  if (current.id != job.id) current,
+                next,
+              ],
+            );
+            if (!allowed()) return;
+            if (next.state == 'completed') {
+              _albums.remove(job.id);
+              _albumRechecks.remove(job.id);
+            } else {
+              _albums[job.id] = next;
+            }
+            for (final id in job.taskIds) {
+              _automaticGuards.remove(id);
+            }
+            _notify();
           });
-          for (final id in job.taskIds) {
-            _automaticGuards.remove(id);
-          }
-          _notify();
           return;
         }
         AlbumPage page;

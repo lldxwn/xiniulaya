@@ -4340,6 +4340,26 @@ class _AlbumPageViewState extends State<AlbumPageView> {
     }
   }
 
+  Widget _programTileWithProgress(Track track) {
+    AppLog.instance.trace(
+      "lib/pages/catalogue_page.dart::_AlbumPageViewState._programTileWithProgress",
+    );
+    final player = widget.runtime.player;
+    if (player.current?.id != track.id ||
+        player.playbackIdentity != _client.identity) {
+      return _programTile(track);
+    }
+    return StreamBuilder<void>(
+      stream: player.progressChanges,
+      builder: (context, snapshot) {
+        AppLog.instance.trace(
+          "lib/pages/catalogue_page.dart::_AlbumPageViewState._programTileWithProgress.closure#1",
+        );
+        return _programTile(track);
+      },
+    );
+  }
+
   Widget _programTile(Track track) {
     AppLog.instance.trace(
       "lib/pages/catalogue_page.dart::_AlbumPageViewState._programTile",
@@ -4772,7 +4792,7 @@ class _AlbumPageViewState extends State<AlbumPageView> {
                 AppLog.instance.trace(
                   "lib/pages/catalogue_page.dart::_AlbumPageViewState._albumContent.closure#3",
                 );
-                return _programTile(_visible[index]);
+                return _programTileWithProgress(_visible[index]);
               },
             ),
             if (!_busy && _visible.isEmpty && album != null)

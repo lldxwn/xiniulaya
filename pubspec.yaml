@@ -1,7 +1,7 @@
 name: xmly_flutter
 description: XMPlus 下载与收听客户端
 publish_to: none
-version: 1.5.15+2068
+version: 1.5.16+2069
 environment:
   sdk: '>=3.13.7 <4.0.0'
   flutter: '>=3.47.9'
@@ -15,6 +15,7 @@ dependencies:
   dio: ^5.9.1
   crypto: ^3.0.6
   encrypt: ^5.0.3
+  pointycastle: ^3.9.1
   archive: ^4.0.0
   file_picker: ^13.1.0
   path: ^1.9.1

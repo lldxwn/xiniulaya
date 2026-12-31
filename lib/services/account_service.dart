@@ -1202,6 +1202,13 @@ class AccountService {
     ).hasMatch(ref);
   }
 
+  bool ownsCredentialRef(String ref, String identity) {
+    AppLog.instance.trace(
+      "lib/services/account_service.dart::AccountService.ownsCredentialRef",
+    );
+    return _validRef(ref, identity);
+  }
+
   /// Failed deletion remains journalled for the next load/commit. It does not
   /// roll back an already committed account or discard access to an old key.
   Future<void> _cleanupSecrets() async {

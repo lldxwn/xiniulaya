@@ -42,11 +42,15 @@ class MediaHash {
         .invokeMethod<String>(method, {'id': id, ...arguments})
         .then<Object>(
           (digest) {
-            AppLog.instance.trace('lib/services/media_hash.dart::MediaHash._android.closure#1');
+            AppLog.instance.trace(
+              'lib/services/media_hash.dart::MediaHash._android.closure#1',
+            );
             return (digest!,);
           },
           onError: (Object error, StackTrace stack) {
-            AppLog.instance.trace('lib/services/media_hash.dart::MediaHash._android.closure#2');
+            AppLog.instance.trace(
+              'lib/services/media_hash.dart::MediaHash._android.closure#2',
+            );
             return (error, stack);
           },
         );
@@ -56,7 +60,9 @@ class MediaHash {
           pending,
           if (checkpoint != null)
             Future<void>.delayed(const Duration(milliseconds: 100)).then((_) {
-              AppLog.instance.trace('lib/services/media_hash.dart::MediaHash._android.closure#3');
+              AppLog.instance.trace(
+                'lib/services/media_hash.dart::MediaHash._android.closure#3',
+              );
               return null;
             }),
         ]);

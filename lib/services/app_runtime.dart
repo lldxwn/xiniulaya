@@ -8,7 +8,6 @@ import 'package:synchronized/synchronized.dart';
 
 import '../api/xmly_client.dart';
 import '../api/xmly_catalogue.dart';
-import '../api/xmly_experience.dart';
 import '../api/xmly_rewards.dart';
 import '../storage/app_storage.dart';
 import '../storage/config_archive.dart';
@@ -110,14 +109,14 @@ class AppRuntime extends ChangeNotifier {
                   task.state == DownloadState.completed);
         });
       },
-      enqueueNew: (identity, track, allowed, cancelled) async {
+      enqueueNew: (identity, tracks, allowed, cancelled) async {
         AppLog.instance.trace(
           "lib/services/app_runtime.dart::AppRuntime.new.closure#5",
         );
 
         _checkAutomaticAccount(identity);
         final batch = await prepareDownloads(
-          [track],
+          tracks,
           accountIdentity: identity,
           automatic: true,
           cancelled: cancelled,
@@ -536,7 +535,6 @@ class AppRuntime extends ChangeNotifier {
       "lib/services/app_runtime.dart::AppRuntime.libraryChanged",
     );
 
-    XmlyExperience(client).invalidateLibrary();
     libraryRevision++;
     notifyListeners();
   }

@@ -226,6 +226,7 @@ class PlayerService {
   final Lock _commands = Lock();
   _PendingAudioObservation? _pendingObservation;
   final _changes = StreamController<void>.broadcast();
+  final _progressChanges = StreamController<void>.broadcast();
   late final OfficialProgress _official;
   late final StreamSubscription<AudioSnapshot> _driverEvents;
   late final StreamSubscription<void> _downloadEvents;
@@ -307,6 +308,14 @@ class PlayerService {
       "lib/services/player_service.dart::PlayerService.changes.get",
     );
     return _changes.stream;
+  }
+
+  /// Position and countdown updates, without rebuilding application-wide state.
+  Stream<void> get progressChanges {
+    AppLog.instance.trace(
+      'lib/services/player_service.dart::PlayerService.progressChanges.get',
+    );
+    return _progressChanges.stream;
   }
 
   /// 每次切换曲目并完成一次历史同步后递增，供书架刷新历史列表。
@@ -412,11 +421,8 @@ class PlayerService {
       "lib/services/player_service.dart::PlayerService.currentClient.get",
     );
 
-    final identity = _queueAccountIdentities[current?.id];
-    if (identity == null) return accounts.activeClient ?? anonymous;
-    if (identity == 'anonymous') return anonymous;
     try {
-      return accounts.clientFor(identity);
+      return _clientForIdentity(_queueAccountIdentities[current?.id]);
     } on AccountException {
       return anonymous;
     }
@@ -427,10 +433,8 @@ class PlayerService {
       "lib/services/player_service.dart::PlayerService._clientForIdentity",
     );
 
-    return identity == null
+    return identity == null || identity == 'anonymous'
         ? accounts.activeClient ?? anonymous
-        : identity == 'anonymous'
-        ? anonymous
         : accounts.clientFor(identity);
   }
 
@@ -531,12 +535,16 @@ class PlayerService {
     );
   }
 
-  void _notify() {
+  void _notify({bool progressOnly = false}) {
     AppLog.instance.trace(
       "lib/services/player_service.dart::PlayerService._notify",
     );
 
-    if (!_changes.isClosed) _changes.add(null);
+    if (progressOnly) {
+      if (!_progressChanges.isClosed) _progressChanges.add(null);
+    } else if (!_changes.isClosed) {
+      _changes.add(null);
+    }
   }
 
   void _setPlaying(bool value) {
@@ -2463,7 +2471,8 @@ class PlayerService {
       "lib/services/player_service.dart::PlayerService._prepare",
     );
 
-    final identity = libraryIdentity;
+    final identity = _clientForIdentity(_queueAccountIdentities[track.id])
+        .identity;
     final local = await _downloaded(track);
     if (_closed || request != _request) throw const DownloadStopped();
     if (local != null) return _local(local);
@@ -2503,11 +2512,34 @@ class PlayerService {
       }
     }
     final quality = (_settings['download'] as Map?)?['quality'] as String?;
+    final cancelled = _requestChanged.future;
+    bool active() =>
+        !_closed && request == _request && !accounts.admissionPaused;
     Future<ResolvedAudio> resolve(XmlyClient client) {
       AppLog.instance.trace(
         "lib/services/player_service.dart::PlayerService._prepare.resolve",
       );
-      return client.resolve(track.id, quality: quality, preferCached: true);
+      return client.withReadPolicy(
+        () {
+          AppLog.instance.trace(
+            'lib/services/player_service.dart::PlayerService._prepare.resolve.closure#1',
+          );
+          return client.resolve(
+            track.id,
+            quality: quality,
+            preferCached: true,
+            isActive: active,
+          );
+        },
+        rateLimitRetries: 0,
+        cancelled: cancelled,
+        checkpoint: () async {
+          AppLog.instance.trace(
+            'lib/services/player_service.dart::PlayerService._prepare.resolve.closure#2',
+          );
+          if (!active()) throw const DownloadStopped();
+        },
+      );
     }
 
     final audio = identity == 'anonymous'
@@ -2543,11 +2575,30 @@ class PlayerService {
           if (!isActive() || _closed) {
             throw const DownloadStopped();
           }
-          return client.resolve(
-            track.id,
-            force: true,
-            quality: quality,
-            isActive: isActive,
+          return client.withReadPolicy(
+            () {
+              AppLog.instance.trace(
+                'lib/services/player_service.dart::PlayerService._prepare.closure#2.refresh.closure#1',
+              );
+              return client.resolve(
+                track.id,
+                force: true,
+                quality: quality,
+                isActive: () {
+                  AppLog.instance.trace(
+                    'lib/services/player_service.dart::PlayerService._prepare.closure#2.refresh.closure#1.closure#1',
+                  );
+                  return !_closed && isActive();
+                },
+              );
+            },
+            rateLimitRetries: 0,
+            checkpoint: () async {
+              AppLog.instance.trace(
+                'lib/services/player_service.dart::PlayerService._prepare.closure#2.refresh.closure#2',
+              );
+              if (_closed || !isActive()) throw const DownloadStopped();
+            },
           );
         }
 
@@ -3095,6 +3146,7 @@ class PlayerService {
     final epoch = _epoch, expectedGeneration = generation, request = _request;
     final advanceIntent = _advanceIntent, mode = effectiveSettings.loopMode;
     final quality = (_settings['download'] as Map?)?['quality'] as String?;
+    final cancelled = _requestChanged.future;
     _prefetchEpoch = epoch;
     _prefetchGeneration = expectedGeneration;
     bool active() {
@@ -3137,11 +3189,32 @@ class PlayerService {
             "lib/services/player_service.dart::PlayerService._prefetchNext.closure#1.resolve",
           );
 
-          if (active())
-            await client.resolve(next.id, quality: quality, preferCached: true);
+          if (!active()) return;
+          await client.withReadPolicy(
+            () {
+              AppLog.instance.trace(
+                'lib/services/player_service.dart::PlayerService._prefetchNext.closure#1.resolve.closure#1',
+              );
+              return client.resolve(
+                next.id,
+                quality: quality,
+                preferCached: true,
+                isActive: active,
+              );
+            },
+            rateLimitRetries: 0,
+            cancelled: cancelled,
+            checkpoint: () async {
+              AppLog.instance.trace(
+                'lib/services/player_service.dart::PlayerService._prefetchNext.closure#1.resolve.closure#2',
+              );
+              if (!active()) throw const DownloadStopped();
+            },
+          );
         }
 
-        final identity = libraryIdentity;
+        final identity = _clientForIdentity(_queueAccountIdentities[next.id])
+            .identity;
         if (identity == 'anonymous') {
           await resolve(anonymous);
         } else {
@@ -3242,6 +3315,13 @@ class PlayerService {
         !snapshot.duration.isFinite ||
         snapshot.duration < 0)
       return;
+    final previousState = (
+      playing,
+      buffering,
+      duration,
+      warning,
+      policy.sleepWaitingForEnd,
+    );
     _setPlaying(snapshot.playing);
     buffering = snapshot.buffering;
     position = snapshot.position;
@@ -3344,7 +3424,18 @@ class PlayerService {
     } else {
       _prefetchNext(snapshot);
     }
-    _notify();
+    _notify(
+      progressOnly:
+          !finished &&
+          previousState ==
+              (
+                playing,
+                buffering,
+                duration,
+                warning,
+                policy.sleepWaitingForEnd,
+              ),
+    );
   }
 
   /// Polls sleep deadlines and persists actual listening progress.
@@ -3389,6 +3480,7 @@ class PlayerService {
     );
 
     if (_closed) return;
+    final previousState = (status, warning, policy.sleepWaitingForEnd);
     final sleep = policy.pollSleep();
     if (sleep != null) {
       await _sleep(sleep);
@@ -3401,7 +3493,10 @@ class PlayerService {
         await _saveProgress();
       }
     }
-    _notify();
+    _notify(
+      progressOnly:
+          previousState == (status, warning, policy.sleepWaitingForEnd),
+    );
   }
 
   Future<void> _finish() async {
@@ -4690,6 +4785,7 @@ class PlayerService {
         );
 
         await _changes.close();
+        await _progressChanges.close();
       },
     ]);
     return steps.run();

@@ -406,35 +406,20 @@ class MediaProcessor {
         ? await _audioHash(source, checkpoint, details: input)
         : null;
     final warnings = <String>[];
-    return _withOutputLock(() async {
+    // Only final-name selection and publication share the output lock;
+    // conversion uses a private staging directory for each task.
+    return Future<MediaResult>.sync(() async {
       AppLog.instance.trace(
         "lib/services/media_processor.dart::MediaProcessor._process.closure#1",
       );
 
       await checkpoint?.call();
-      final savedConflict = download['conflict'];
-      var conflict = savedConflict is String ? savedConflict : 'number';
-      if (conflict == 'skip') {
-        // Without a companion manifest an existing file cannot be verified as
-        // this task's output, so keep it and save this result under a number.
-        conflict = 'number';
-      }
-      if (conflict != 'number' && conflict != 'overwrite') {
-        throw const XmlyException('invalid_conflict', '同名文件处理方式无效');
-      }
-      final destination = await _paths.chooseDestination(
-        target,
-        conflict: conflict,
-      );
-      if (p.equals(source, absoluteFilePath(destination))) {
-        throw const XmlyException('invalid_commit', '源音频不能作为输出文件');
-      }
       // Windows needs the root's verified temporary budget; keep POSIX's
       // existing destination-directory and same-volume policy unchanged.
       final temporary = await Directory(
         Platform.isWindows
             ? absoluteFilePath(task.rootDirectory)
-            : p.dirname(destination),
+            : p.dirname(target),
       ).createTemp(DownloadPaths.mediaTemporaryPrefix);
       try {
         final output = p.join(temporary.path, 'output.$extension');
@@ -682,13 +667,37 @@ class MediaProcessor {
             '原始音频流校验失败，请选择其他格式',
           );
         }
-        await checkpoint?.call();
-        // No checkpoint after publication: a completed output is a success.
-        await _paths.commit(
-          output,
-          destination,
-          overwrite: conflict == 'overwrite',
-        );
+        final destination = await _withOutputLock(() async {
+          AppLog.instance.trace(
+            "lib/services/media_processor.dart::MediaProcessor._process.closure#1.closure#4",
+          );
+          await checkpoint?.call();
+          final savedConflict = download['conflict'];
+          var conflict = savedConflict is String ? savedConflict : 'number';
+          if (conflict == 'skip') {
+            // Without a companion manifest an existing file cannot be verified
+            // as this task's output, so keep it and save this result under a number.
+            conflict = 'number';
+          }
+          if (conflict != 'number' && conflict != 'overwrite') {
+            throw const XmlyException('invalid_conflict', '同名文件处理方式无效');
+          }
+          final destination = await _paths.chooseDestination(
+            target,
+            conflict: conflict,
+          );
+          if (p.equals(source, absoluteFilePath(destination))) {
+            throw const XmlyException('invalid_commit', '源音频不能作为输出文件');
+          }
+          await checkpoint?.call();
+          // No checkpoint after publication: a completed output is a success.
+          await _paths.commit(
+            output,
+            destination,
+            overwrite: conflict == 'overwrite',
+          );
+          return destination;
+        }, checkpoint);
         return MediaResult(
           path: destination,
           warnings: warnings,
@@ -707,7 +716,7 @@ class MediaProcessor {
           );
         }
       }
-    }, checkpoint);
+    });
   }
 
   Future<T> _withOutputLock<T>(

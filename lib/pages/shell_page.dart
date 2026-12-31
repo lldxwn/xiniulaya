@@ -546,29 +546,34 @@ class _ShellPageState extends State<ShellPage> {
                       "lib/pages/shell_page.dart::_ShellPageState.build.closure#1.closure#5",
                     );
                     final player = widget.runtime.player;
-                    final duration = player.duration;
-                    return AppGlassDock(
-                      leading: AppDockDestination(
-                        label: '发现',
-                        icon: 'i-explore',
-                        selected: _dockOrigin == 0,
-                        onTap: _openDiscoverTab,
-                      ),
-                      trailing: AppDockDestination(
-                        label: '书架',
-                        icon: 'i-shelf',
-                        selected: _dockOrigin == 1,
-                        onTap: _openBookshelfTab,
-                      ),
-                      onPlayer: _openPlayer,
-                      playerKey: _playerReturnTarget,
-                      trackTitle: player.current?.title,
-                      coverUrl: player.current?.displayCoverUrl?.toString(),
-                      playing: player.playing,
-                      progress: duration > 0
-                          ? (player.position / duration).clamp(0.0, 1.0)
-                          : null,
-                      scrolling: _scrolling,
+                    return StreamBuilder<void>(
+                      stream: player.progressChanges,
+                      builder: (context, _) {
+                        final duration = player.duration;
+                        return AppGlassDock(
+                          leading: AppDockDestination(
+                            label: '发现',
+                            icon: 'i-explore',
+                            selected: _dockOrigin == 0,
+                            onTap: _openDiscoverTab,
+                          ),
+                          trailing: AppDockDestination(
+                            label: '书架',
+                            icon: 'i-shelf',
+                            selected: _dockOrigin == 1,
+                            onTap: _openBookshelfTab,
+                          ),
+                          onPlayer: _openPlayer,
+                          playerKey: _playerReturnTarget,
+                          trackTitle: player.current?.title,
+                          coverUrl: player.current?.displayCoverUrl?.toString(),
+                          playing: player.playing,
+                          progress: duration > 0
+                              ? (player.position / duration).clamp(0.0, 1.0)
+                              : null,
+                          scrolling: _scrolling,
+                        );
+                      },
                     );
                   },
                 ),
