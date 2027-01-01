@@ -67,6 +67,11 @@ Future<void> main(List<String> arguments) async {
             titleBarStyle: TitleBarStyle.hidden,
           ),
         );
+      } else if (defaultTargetPlatform == TargetPlatform.macOS) {
+        // 显式指定窗口标题：原生窗口无标题时会回退显示进程名。
+        await windowManager.waitUntilReadyToShow(
+          const WindowOptions(title: '喜牛拉雅'),
+        );
       }
       await windowManager.setMinimumSize(const Size(320, 320));
     }

@@ -134,7 +134,7 @@ class _StartupPageState extends State<StartupPage> {
         appearance.dispose();
         final runtime = AppRuntime(
           storage: candidate,
-          secrets: FlutterCredentialStore(),
+          secrets: FlutterCredentialStore(directory: _directory),
         );
         await runtime.load();
         if (!mounted) {

@@ -44,7 +44,7 @@ jobs:
           TARGET_ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
-          APP="build/macos/Build/Products/Release/xiniulaya.app"
+          APP="build/macos/Build/Products/Release/喜牛拉雅.app"
           # Flutter release builds produce universal binaries. Keep only the
           # slice this package is for so each download carries one architecture.
           while IFS= read -r -d '' file; do
@@ -69,7 +69,7 @@ jobs:
           TARGET_ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
-          APP="build/macos/Build/Products/Release/xiniulaya.app"
+          APP="build/macos/Build/Products/Release/喜牛拉雅.app"
           mkdir -p "$APP/Contents/MacOS/tools/ffmpeg"
           cp build/macos-media/tools/ffmpeg/ffmpeg "$APP/Contents/MacOS/tools/ffmpeg/ffmpeg"
           cp build/macos-media/tools/ffmpeg/ffprobe "$APP/Contents/MacOS/tools/ffmpeg/ffprobe"
@@ -102,7 +102,7 @@ jobs:
         run: |
           set -euo pipefail
           VERSION="$(sed -n 's/^version: \([^+]*\).*/\1/p' pubspec.yaml)"
-          APP="build/macos/Build/Products/Release/xiniulaya.app"
+          APP="build/macos/Build/Products/Release/喜牛拉雅.app"
           mkdir -p dist
           ZIP="dist/xiniulaya-${VERSION}-macos-${{ matrix.arch }}.zip"
           ditto -c -k --keepParent "$APP" "$ZIP"
