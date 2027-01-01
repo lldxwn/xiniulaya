@@ -60,7 +60,7 @@ jobs:
         env:
           # flutter_inappwebview still uses the legacy /await coroutine headers;
           # current MSVC STL hard-errors unless this deprecation macro is set.
-          CL: '_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS'
+          CL: '/D_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS'
         run: powershell -ExecutionPolicy Bypass -File tool/build_windows.ps1 -RuntimeOnly
 
       - name: List outputs
