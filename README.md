@@ -70,6 +70,10 @@ Windows 构建说明见 `licenses/native/SOURCE-MATERIALS-INCOMPLETE.txt`。
 
 完整记录见 [CHANGELOG.md](CHANGELOG.md)。
 
+### v1.5.39
+
+- 修复 macOS 等非 Android、Windows 平台播放音频时报“Native media SHA-256”导致无法播放的问题。
+
 ### v1.5.38
 
 - Android 安装包优化：排除 Android 不使用的桌面窗口原生库、开启资源压缩、过滤仅 Web 使用的脚本资源；不影响其他平台构建。

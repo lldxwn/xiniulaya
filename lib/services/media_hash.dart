@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
 
 import 'app_log.dart';
@@ -17,16 +18,42 @@ class MediaHash {
     Future<void> Function()? checkpoint,
   }) {
     AppLog.instance.trace('lib/services/media_hash.dart::MediaHash.file');
+    if (Platform.isAndroid) {
+      return _android('file', {'path': path}, checkpoint);
+    }
     if (Platform.isWindows) {
       return WindowsSha256.file(path, checkpoint: checkpoint);
     }
-    return _android('file', {'path': path}, checkpoint);
+    return _dartFile(path, checkpoint: checkpoint);
   }
 
   static Future<String> bytes(Uint8List bytes) {
     AppLog.instance.trace('lib/services/media_hash.dart::MediaHash.bytes');
+    if (Platform.isAndroid) return _android('bytes', {'bytes': bytes}, null);
     if (Platform.isWindows) return WindowsSha256.bytes(bytes);
-    return _android('bytes', {'bytes': bytes}, null);
+    return _dartBytes(bytes);
+  }
+
+  // Desktop platforms other than Windows have no native hash channel. Keep
+  // the same digest for cache validation using the shared crypto package.
+  static Future<String> _dartFile(
+    String path, {
+    Future<void> Function()? checkpoint,
+  }) async {
+    await checkpoint?.call();
+    final output = _DigestSink();
+    final input = sha256.startChunkedConversion(output);
+    await for (final chunk in File(path).openRead()) {
+      await checkpoint?.call();
+      input.add(chunk);
+    }
+    input.close();
+    await checkpoint?.call();
+    return output.value.toString();
+  }
+
+  static Future<String> _dartBytes(Uint8List bytes) async {
+    return sha256.convert(bytes).toString();
   }
 
   static Future<String> _android(
@@ -87,4 +114,18 @@ class MediaHash {
       Error.throwWithStackTrace(error, stack);
     }
   }
+}
+
+class _DigestSink implements Sink<Digest> {
+  Digest? _value;
+
+  Digest get value => _value!;
+
+  @override
+  void add(Digest data) {
+    _value = data;
+  }
+
+  @override
+  void close() {}
 }
