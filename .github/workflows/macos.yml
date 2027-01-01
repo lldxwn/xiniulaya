@@ -32,6 +32,10 @@ jobs:
       - name: Build FFmpeg and FFprobe
         run: bash tool/build_macos_media.sh
 
+      - name: Disable Impeller on Intel
+        if: matrix.arch == 'x86_64'
+        run: plutil -replace FLTEnableImpeller -bool NO macos/Runner/Info.plist
+
       - name: Build macOS app
         run: flutter build macos --release --no-pub
 

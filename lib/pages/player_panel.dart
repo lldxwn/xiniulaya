@@ -4341,14 +4341,12 @@ class _PlayerPanelState extends State<PlayerPanel> {
         final topBar = _topBar(landscape: landscape);
         // 横竖屏保持同一棵组件树结构，仅切换是否响应点按；否则旋转时
         // PageView 会被重建并回到第 0 页，而标签仍停留在「文稿」。
-        // Desktop windows are usually wide, so auto-hiding the top bar the way
-        // phones do would also hide the only visible way back. Keep it shown.
-        final chromeVisible = _desktopKeyboard
-            ? true
-            : !landscape || _landscapeChromeVisible;
+        // Like on phones, the landscape chrome starts hidden and shows on tap;
+        // ESC and the menu entry still leave the player when it is hidden.
+        final chromeVisible = !landscape || _landscapeChromeVisible;
         final Widget content = GestureDetector(
           behavior: HitTestBehavior.translucent,
-          onTap: landscape && !_desktopKeyboard ? _toggleLandscapeChrome : null,
+          onTap: landscape ? _toggleLandscapeChrome : null,
           child: _paneArea(),
         );
         return _withKeyboard(

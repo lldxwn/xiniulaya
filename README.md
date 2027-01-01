@@ -47,7 +47,7 @@
 
 ## 下载与构建
 
-前往 [Releases](https://github.com/lldxwn/xiniulaya/releases) 下载最新版 Android 安装包（ARM64 与 ARMv7），以及 macOS 安装包（Apple 芯片与 Intel 芯片分别提供）。
+前往 [Releases](https://github.com/lldxwn/xiniulaya/releases) 下载最新版 Android 安装包（ARM64 与 ARMv7）、macOS 安装包（Apple 芯片与 Intel 芯片分别提供）与 Windows 安装包（安装版、便携版）。
 
 需要 Flutter 3.47.9（Dart 3.13.7）及 Android SDK：
 
@@ -64,11 +64,17 @@ macOS 版本通过 GitHub Actions 的 macOS 运行器分别构建，每个包只
 
 工作流会从仓库内锁定的源码编译随附的 FFmpeg / FFprobe，并分别放入应用包。产物使用临时签名，未做 Apple 开发者签名与公证，首次打开需在“系统设置 → 隐私与安全性”中放行，或执行 `xattr -dr com.apple.quarantine` 去除隔离属性。
 
+Windows 版本通过 GitHub Actions 的 Windows 运行器构建：先在 Linux 运行器上按锁定的源码编译 mpv 与 FFmpeg/FFprobe 运行库（运行时供给），再在 Windows 运行器上构建应用并打包为 `XMPlus-<版本>-windows-x64.zip`（便携版）与 `XMPlus-<版本>-windows-x64-setup.exe`（安装版）。产物未做代码签名，首次运行时 SmartScreen 会提示，点“更多信息”→“仍要运行”即可。
+
 Windows 构建说明见 `licenses/native/SOURCE-MATERIALS-INCOMPLETE.txt`。
 
 ## 更新日志
 
 完整记录见 [CHANGELOG.md](CHANGELOG.md)。
+
+### v1.5.41
+
+- 修复 macOS 备份导入导出、应用图标白框、应用名称与 Intel 芯片版文字错乱；播放页顶栏改回默认隐藏、点击显示；新增 Windows 版构建。
 
 ### v1.5.40
 

@@ -1,0 +1,73 @@
+name: Windows Build
+
+on:
+  workflow_dispatch:
+
+jobs:
+  native-supply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install host prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config
+          python3 -m pip install --user meson ninja jinja2
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Build Windows native supply
+        run: bash tool/windows-native-build.sh build/windows-native --runtime-only
+
+      - name: Verify supply
+        run: python3 tool/windows_native_build.py build/windows-native --verify-supply
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-native-supply
+          path: build/windows-native
+          if-no-files-found: error
+          retention-days: 3
+
+  package-windows:
+    needs: native-supply
+    runs-on: windows-latest
+    env:
+      # Legacy packaging-script requirement; the app code never reads this value.
+      XIN_CLIENT_SECRET: ci-placeholder
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-native-supply
+          path: build/windows-native
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.9'
+          channel: stable
+          cache: true
+
+      - name: Resolve dependencies
+        run: flutter pub get --enforce-lockfile
+
+      - name: Install Inno Setup
+        run: choco install innosetup -y --no-progress
+
+      - name: Package
+        shell: pwsh
+        run: powershell -ExecutionPolicy Bypass -File tool/build_windows.ps1 -RuntimeOnly
+
+      - name: List outputs
+        shell: pwsh
+        run: Get-ChildItem dist | Select-Object Name, Length
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-packages
+          path: |
+            dist/*.zip
+            dist/*-setup.exe
+          if-no-files-found: error
+          retention-days: 14
