@@ -200,6 +200,35 @@ class XmlyClient {
         path == '/front-vertical';
   }
 
+  /// Cookie shaped for the main app (not the lite app). Manuscript metadata is
+  /// served only to the main-app client shape; a lite cookie or a request with
+  /// no device cookie can be answered with an empty `docInfo`.
+  static String buildManuscriptCookie({
+    String token = '',
+    String deviceId = '',
+  }) {
+    AppLog.instance.trace(
+      "lib/api/xmly_client.dart::XmlyClient.buildManuscriptCookie",
+    );
+    if (token.isNotEmpty && deviceId.isNotEmpty) {
+      return '1&_token=$token; 1&_device=android&$deviceId&9.5.1; '
+          'channel=and-d10; impl=com.ximalaya.ting.android; appid=1463';
+    }
+    return '1&_device=android&a1b2c3d4-e5f6-4789-abcd-ef0123456789&9.4.32; '
+        'channel=and-d10; impl=com.ximalaya.ting.android; appid=1463';
+  }
+
+  String _manuscriptCookie(bool authenticated) {
+    AppLog.instance.trace(
+      "lib/api/xmly_client.dart::XmlyClient._manuscriptCookie",
+    );
+    final account = authenticated ? credentials : null;
+    return buildManuscriptCookie(
+      token: account?.token ?? '',
+      deviceId: account?.deviceId ?? '',
+    );
+  }
+
   static bool _manuscriptEndpoint(String method, String origin, String path) {
     AppLog.instance.trace(
       'lib/api/xmly_client.dart::XmlyClient._manuscriptEndpoint',
@@ -274,6 +303,35 @@ class XmlyClient {
     AppLog.instance.trace(
       'lib/api/xmly_client.dart::XmlyClient._manuscriptBody',
     );
+    // The Ali pay CDN often times out on TLS from some networks while the
+    // cos.tx mirror serves the identical signed path; try the mirror first.
+    final candidates = <Uri>[
+      if (initial.host == 'audiopay.ali.xmcdn.com')
+        initial.replace(host: 'audiopay.cos.tx.xmcdn.com'),
+      initial,
+    ];
+    XmlyException? lastError;
+    for (final candidate in candidates) {
+      try {
+        return await _fetchManuscriptBody(candidate, initial.path);
+      } on XmlyException catch (error) {
+        lastError = error;
+      } catch (error) {
+        final failure = XmlyException('network', 'AI 文稿下载失败');
+        AppLog.instance.linkError(failure, error);
+        lastError = failure;
+      }
+    }
+    throw lastError ?? const XmlyException('network', 'AI 文稿下载失败');
+  }
+
+  Future<Map<String, dynamic>> _fetchManuscriptBody(
+    Uri initial,
+    String originalPath,
+  ) async {
+    AppLog.instance.trace(
+      'lib/api/xmly_client.dart::XmlyClient._fetchManuscriptBody',
+    );
     var uri = initial;
     var redirects = 0;
     while (true) {
@@ -285,7 +343,7 @@ class XmlyClient {
           return request('GET', uri.origin, uri.path, account: false);
         },
         zoneValues: {
-          _manuscriptRequestKey: (originalPath: initial.path, uri: uri),
+          _manuscriptRequestKey: (originalPath: originalPath, uri: uri),
         },
       );
       final location = body['redirect'];
@@ -299,7 +357,7 @@ class XmlyClient {
         }
         uri = _manuscriptUri(
           uri.resolve(location).toString(),
-          originalPath: initial.path,
+          originalPath: originalPath,
         );
       } on FormatException catch (error) {
         final failure = XmlyException('protocol', 'AI 文稿重定向地址无效');
@@ -631,7 +689,6 @@ class XmlyClient {
         throw const XmlyException('client_closed', '连接已关闭', definitive: true);
       method = method.toUpperCase();
       if (!_endpoint(method, origin, path) ||
-          (account && _manuscriptEndpoint(method, origin, path)) ||
           (account && _manuscriptCdnEndpoint(method, origin, path)) ||
           (account && _publicAnchorTrackEndpoint(method, origin, path)) ||
           (account && origin == pcOrigin) ||
@@ -872,8 +929,13 @@ class XmlyClient {
         'User-Agent': 'ting_3.4.10.3(Android,30)',
       if (_manuscriptEndpoint(method, origin, path) ||
           _manuscriptCdnEndpoint(method, origin, path))
-        'User-Agent': 'ting_9.4.74.3',
-      if (authenticated) 'Cookie': credentials!.cookie,
+        'User-Agent': _manuscriptCdnEndpoint(method, origin, path)
+            ? 'ting_9.4.74.3'
+            : 'ting_9.5.1(Android,35)',
+      if (_manuscriptEndpoint(method, origin, path))
+        'Cookie': _manuscriptCookie(authenticated)
+      else if (authenticated)
+        'Cookie': credentials!.cookie,
       if (authenticated && origin == searchOrigin) ...{
         'Origin': searchOrigin,
         'Referer': '$searchOrigin/',
@@ -2066,55 +2128,75 @@ class XmlyClient {
   }
 
   /// Prefer timed AI text for playback highlighting, otherwise publisher text.
-  /// All manuscript metadata and CDN reads are isolated from account cookies.
-  Future<Manuscript?> fetchManuscript(String trackId) async {
+  /// Metadata uses the main-app cookie shape (the signed-in account when
+  /// available, anonymous device otherwise); CDN reads stay cookie-free.
+  Future<Manuscript?> fetchManuscript(
+    String trackId, {
+    String albumId = '',
+  }) async {
     AppLog.instance.trace(
       "lib/api/xmly_client.dart::XmlyClient.fetchManuscript",
     );
 
     final number = xmlyIdentifier(trackId);
-    final metadata = await request(
-      'GET',
-      mobile,
-      '/mobile-playpage/playpage/tabs/v2/$number/ts-${DateTime.now().millisecondsSinceEpoch}',
-      account: false,
-      query: {
-        'device': 'android',
-        'showDocTabs': 1,
-        'isDefault': 0,
-        'showKnowLedgeTab': 0,
-      },
-    );
-    final details = metadata['data'];
-    final playpage = details is Map ? details['playpage'] : null;
-    final tabs = details is Map ? details['tabList'] : null;
-    final mobileTrack = playpage is Map ? playpage['trackInfo'] : null;
-    if (playpage is! Map || tabs is! List || mobileTrack is! Map) {
-      throw const XmlyException('protocol', '文稿元数据格式无效');
-    }
-    _matchingId(xmlyMap(mobileTrack), number);
-    var originalTab = false;
-    for (final tab in tabs) {
-      if (tab is! Map || tab['id'] is! int || tab['tab'] is! String) {
-        throw const XmlyException('protocol', '文稿标签格式无效');
+    var cleanAlbum = '';
+    if (albumId.trim().isNotEmpty) {
+      try {
+        cleanAlbum = xmlyIdentifier(albumId.trim());
+      } on XmlyException {
+        cleanAlbum = '';
       }
-      if (tab['id'] == 2 && tab['tab'] == '文稿') originalTab = true;
     }
-    final isDraft = mobileTrack['isDraft'];
-    if (isDraft != null && isDraft is! bool) {
-      throw const XmlyException('protocol', '原文稿标记格式无效');
+    Future<Map<String, dynamic>> metadataRequest(bool account) {
+      return request(
+        'GET',
+        mobile,
+        '/mobile-playpage/playpage/tabs/v2/$number/ts-${DateTime.now().millisecondsSinceEpoch}',
+        account: account,
+        query: {
+          'device': 'android',
+          'trackId': number,
+          if (cleanAlbum.isNotEmpty) 'albumId': cleanAlbum,
+        },
+      );
     }
 
-    final doc = playpage['docInfo'];
-    if (doc != null && (doc is! Map || doc['docType'] is! int)) {
-      throw const XmlyException('protocol', 'AI 文稿元数据格式无效');
-    }
-    if (doc is Map && doc['docType'] == 5) {
-      final encryptedUrl = doc['docUrl'];
-      if (encryptedUrl is! String || encryptedUrl.isEmpty) {
-        throw const XmlyException('protocol', 'AI 文稿地址格式无效');
+    var metadata = const <String, dynamic>{};
+    final useAccount = accountAvailable;
+    try {
+      metadata = await metadataRequest(useAccount);
+    } on XmlyException catch (error) {
+      if (!useAccount ||
+          !const {'login_expired', 'permission_denied'}.contains(error.code)) {
+        rethrow;
       }
-      final uri = _manuscriptUri(XmlyCrypto.manuscriptUrl(encryptedUrl));
+      // An expired or rejected account cookie must not hide anonymous manuscript.
+      metadata = await metadataRequest(false);
+    }
+    final details = metadata['data'];
+    final playpage = details is Map ? details['playpage'] : null;
+    if (playpage is! Map) return null;
+    final tabs = details is Map ? details['tabList'] : null;
+    final mobileTrack = playpage['trackInfo'];
+    if (mobileTrack is Map) {
+      _matchingId(xmlyMap(mobileTrack), number);
+    }
+    var originalTab = false;
+    if (tabs is List) {
+      for (final tab in tabs) {
+        if (tab is Map && tab['id'] == 2 && tab['tab'] == '文稿') {
+          originalTab = true;
+        }
+      }
+    }
+    final isDraft = mobileTrack is Map ? mobileTrack['isDraft'] : null;
+
+    // Any non-empty docUrl is a real timed manuscript regardless of docType;
+    // clamping on a single docType value drops valid books.
+    final doc = playpage['docInfo'];
+    final encryptedUrl = doc is Map ? doc['docUrl'] : null;
+    if (encryptedUrl is String && encryptedUrl.trim().isNotEmpty) {
+      final uri = _manuscriptUri(XmlyCrypto.manuscriptUrl(encryptedUrl.trim()));
       final body = await _manuscriptBody(uri);
       final encryptedText = body['content'];
       if (encryptedText is! String) {
@@ -2143,7 +2225,7 @@ class XmlyClient {
       );
       final content = original['richIntro'];
       if (content is! String) {
-        throw const XmlyException('protocol', '原文稿内容格式无效');
+        return null;
       }
       if (content.trim().isNotEmpty) return Manuscript(content: content);
     }

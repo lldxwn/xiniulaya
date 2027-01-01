@@ -12,53 +12,71 @@ class Manuscript {
     AppLog.instance.trace(
       'lib/models/manuscript.dart::Manuscript.fromTimedJson',
     );
-    if (value is! List) {
+    var payload = value;
+    if (payload is Map) {
+      payload =
+          payload['segments'] ?? payload['data'] ?? payload['list'] ?? payload;
+    }
+    if (payload is! List) {
       throw const XmlyException('protocol', '定时文稿响应格式无效');
     }
     final paragraphs = <({int index, ManuscriptSegment segment})>[];
     var hasText = false;
-    for (final (index, raw) in value.indexed) {
-      if (raw is! Map || raw['text'] is! String) {
-        throw const XmlyException('protocol', '定时文稿段落格式无效');
-      }
+    for (final (index, raw) in payload.indexed) {
+      if (raw is! Map) continue;
+      final rawText = raw['text'];
+      final rawPieces = raw['wordPieces'] ?? raw['words'];
+      if (rawText is! String && rawPieces is! List) continue;
       final start = _time(raw['start']), end = _time(raw['end']);
       if (end < start) {
         throw const XmlyException('protocol', '定时文稿段落时间无效');
       }
-      final text = raw['text'] as String;
-      hasText = hasText || text.trim().isNotEmpty;
-      final pieces = raw['wordPieces'];
+      final pieces = rawPieces;
       if (pieces != null && pieces is! List) {
         throw const XmlyException('protocol', '定时文稿词语格式无效');
       }
-      final words = <({int index, ManuscriptWord word})>[];
-      var cursor = 0;
+      final parsedPieces = <({int index, int start, int end, String text})>[];
       if (pieces is List) {
         for (final (wordIndex, piece) in pieces.indexed) {
-          if (piece is! Map || piece['word'] is! String) {
-            throw const XmlyException('protocol', '定时文稿词语格式无效');
+          if (piece is! Map) continue;
+          final word = piece['word'];
+          if (word is! String || word.isEmpty) continue;
+          final wordStart = piece['start'];
+          final wordEnd = piece['end'];
+          if (wordStart is! int ||
+              wordEnd is! int ||
+              wordStart < 0 ||
+              wordEnd < wordStart) {
+            continue;
           }
-          final wordStart = _time(piece['start']);
-          final wordEnd = _time(piece['end']);
-          if (wordEnd < wordStart) {
-            throw const XmlyException('protocol', '定时文稿词语时间无效');
-          }
-          final word = piece['word'] as String;
-          if (word.isEmpty) continue;
-          final offset = text.indexOf(word, cursor);
-          // Unaligned recognition pieces must not replace or truncate the text.
-          if (offset < 0) continue;
-          cursor = offset + word.length;
-          words.add((
+          parsedPieces.add((
             index: wordIndex,
-            word: ManuscriptWord(
-              start: wordStart,
-              end: wordEnd,
-              text: word,
-              offset: offset,
-            ),
+            start: wordStart,
+            end: wordEnd,
+            text: word,
           ));
         }
+      }
+      final text = rawText is String
+          ? rawText
+          : parsedPieces.map((piece) => piece.text).join();
+      hasText = hasText || text.trim().isNotEmpty;
+      final words = <({int index, ManuscriptWord word})>[];
+      var cursor = 0;
+      for (final piece in parsedPieces) {
+        final offset = text.indexOf(piece.text, cursor);
+        // Unaligned recognition pieces must not replace or truncate the text.
+        if (offset < 0) continue;
+        cursor = offset + piece.text.length;
+        words.add((
+          index: piece.index,
+          word: ManuscriptWord(
+            start: piece.start,
+            end: piece.end,
+            text: piece.text,
+            offset: offset,
+          ),
+        ));
       }
       words.sort((a, b) {
         AppLog.instance.trace(

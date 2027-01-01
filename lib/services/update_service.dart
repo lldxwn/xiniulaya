@@ -252,9 +252,7 @@ class UpdateService extends ChangeNotifier {
     AppLog.instance.trace(
       'lib/services/update_service.dart::UpdateService.versionLabel.get',
     );
-    return packageInfo == null
-        ? '正在读取版本…'
-        : '${packageInfo!.version}${packageInfo!.buildNumber.isEmpty ? '' : '+${packageInfo!.buildNumber}'}';
+    return packageInfo == null ? '正在读取版本…' : packageInfo!.version;
   }
 
   void _changed() {

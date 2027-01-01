@@ -61,7 +61,7 @@ class _StartupPageState extends State<StartupPage> {
       final info = await PackageInfo.fromPlatform();
       if (!mounted) return;
       setState(() {
-        _versionLine = '${info.version} (${info.buildNumber}) · ${_abiLabel()}';
+        _versionLine = '${info.version} · ${_abiLabel()}';
       });
     } catch (_) {
       // 版本行只是脚注，取不到就不显示，不影响启动。

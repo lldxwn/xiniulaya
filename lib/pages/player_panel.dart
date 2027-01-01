@@ -380,6 +380,12 @@ class PlayerPanel extends StatefulWidget {
   }
 }
 
+/// 播放页是否使用左右横屏布局：只看宽高比，不设绝对宽度门槛，
+/// 让 4 英寸等小尺寸横屏设备（逻辑宽度常低于 600dp）也能正确显示横屏。
+@visibleForTesting
+bool playerUsesLandscapeLayout(double width, double height) =>
+    height > 0 && width > height * 1.15;
+
 class _PlayerPanelState extends State<PlayerPanel> {
   PageController _pages = PageController(keepPage: false);
   final _retiredPages = <PageController>{};
@@ -928,7 +934,10 @@ class _PlayerPanelState extends State<PlayerPanel> {
             AppLog.instance.trace(
               "lib/pages/player_panel.dart::_PlayerPanelState._refreshManuscript.closure#1.closure#2",
             );
-            return client.fetchManuscript(trackId!);
+            return client.fetchManuscript(
+              trackId!,
+              albumId: _runtime.player.current?.albumId ?? '',
+            );
           },
           rateLimitRetries: 0,
           cancelled: cancelled.future,
@@ -3712,7 +3721,9 @@ class _PlayerPanelState extends State<PlayerPanel> {
         );
         final width = constraints.maxWidth;
         final height = constraints.maxHeight;
-        if (width >= 600 && width > height * 1.15) {
+        // 小尺寸横屏设备（如 4 英寸触屏音箱，逻辑宽度常低于 600dp）也要
+        // 走左右横屏布局，只要横向明显宽于纵向即可，不再设绝对宽度门槛。
+        if (playerUsesLandscapeLayout(width, height)) {
           return _landscapeNowPlaying(
             track: track,
             coverUrl: coverUrl,
@@ -3798,12 +3809,31 @@ class _PlayerPanelState extends State<PlayerPanel> {
     required double height,
     required bool hasTools,
   }) {
-    final gap = width >= 1000 ? 48.0 : 32.0;
-    // 整块内容固定宽度并水平居中，左右留白相等；宽度不足时至少保留 24dp。
-    final blockWidth = math.max(320.0, math.min(width - 48, 1120.0));
-    var side = math.min(math.min(height - 32, blockWidth * .36), 420.0);
-    side = math.max(96.0, math.min(side, blockWidth - gap - 200));
-    final rightWidth = math.max(200.0, blockWidth - side - gap);
+    // 小尺寸横屏（< 600dp）收紧间距与封面尺寸，避免右侧信息区被挤压。
+    final narrow = width < 600;
+    final gap = width >= 1000
+        ? 48.0
+        : width >= 600
+        ? 32.0
+        : 18.0;
+    final horizontalMargin = narrow ? 24.0 : 48.0;
+    // 整块内容固定宽度并水平居中，左右留白相等；宽度不足时至少保留余量。
+    final blockWidth = math.max(
+      240.0,
+      math.min(width - horizontalMargin, 1120.0),
+    );
+    final minRight = narrow ? 150.0 : 200.0;
+    final coverCap = narrow ? math.min(blockWidth * .42, 240.0) : 420.0;
+    final verticalGap = math.max(12.0, height >= 400 ? 32.0 : 16.0);
+    var side = math.min(
+      math.min(height - verticalGap, blockWidth * .36),
+      coverCap,
+    );
+    side = math.max(
+      narrow ? 72.0 : 96.0,
+      math.min(side, blockWidth - gap - minRight),
+    );
+    final rightWidth = math.max(minRight, blockWidth - side - gap);
     // 用 minHeight 让整块内容在可用高度内严格垂直居中，内容过高时仍可滚动兜底。
     return SingleChildScrollView(
       key: const PageStorageKey('playerPlayback'),
