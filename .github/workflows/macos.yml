@@ -1,0 +1,69 @@
+name: macOS Build
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15-intel
+            arch: x86_64
+            flutter-arch: x64
+          - runner: macos-15
+            arch: arm64
+            flutter-arch: arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.9'
+          channel: stable
+          architecture: ${{ matrix.flutter-arch }}
+          cache: true
+
+      - name: Resolve dependencies
+        run: flutter pub get --enforce-lockfile
+
+      - name: Build FFmpeg and FFprobe
+        run: bash tool/build_macos_media.sh
+
+      - name: Build macOS app
+        run: flutter build macos --release --no-pub
+
+      - name: Bundle media tools and sign
+        run: |
+          set -euo pipefail
+          APP="build/macos/Build/Products/Release/xiniulaya.app"
+          mkdir -p "$APP/Contents/MacOS/tools/ffmpeg"
+          cp build/macos-media/tools/ffmpeg/ffmpeg "$APP/Contents/MacOS/tools/ffmpeg/ffmpeg"
+          cp build/macos-media/tools/ffmpeg/ffprobe "$APP/Contents/MacOS/tools/ffmpeg/ffprobe"
+          chmod 755 "$APP/Contents/MacOS/tools/ffmpeg/ffmpeg" "$APP/Contents/MacOS/tools/ffmpeg/ffprobe"
+          codesign --force --sign - "$APP/Contents/MacOS/tools/ffmpeg/ffmpeg"
+          codesign --force --sign - "$APP/Contents/MacOS/tools/ffmpeg/ffprobe"
+          codesign --force --deep --sign - "$APP"
+          codesign --verify --deep --strict --verbose=2 "$APP"
+
+      - name: Package
+        run: |
+          set -euo pipefail
+          VERSION="$(sed -n 's/^version: \([^+]*\).*/\1/p' pubspec.yaml)"
+          APP="build/macos/Build/Products/Release/xiniulaya.app"
+          mkdir -p dist
+          ZIP="dist/xiniulaya-${VERSION}-macos-${{ matrix.arch }}.zip"
+          ditto -c -k --keepParent "$APP" "$ZIP"
+          shasum -a 256 "$ZIP" | tee "$ZIP.sha256"
+          unzip -l "$ZIP" | head -20
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xiniulaya-macos-${{ matrix.arch }}
+          path: |
+            dist/*.zip
+            dist/*.sha256
+          if-no-files-found: error
+          retention-days: 14
