@@ -13,7 +13,7 @@ case "$MACHINE" in
     x86_64) FF_ARCH=x86_64 ;;
     *) echo "Unsupported macOS architecture: $MACHINE" >&2; exit 2 ;;
 esac
-for command in jq make tar sha256sum clang; do
+for command in jq make tar clang shasum; do
     command -v "$command" >/dev/null || { echo "Missing command: $command" >&2; exit 1; }
 done
 
@@ -23,7 +23,7 @@ for component in ffmpeg lame; do
     archive="$ROOT/$(jq -r '.file' <<< "$entry")"
     digest="$(jq -r '.sha256' <<< "$entry")"
     version="$(jq -r '.version' <<< "$entry")"
-    printf '%s  %s\n' "$digest" "$archive" | sha256sum --check --status
+    printf '%s  %s\n' "$digest" "$archive" | shasum -a 256 --check --status
     destination="$BUILD/sources/$component-$version"
     rm -rf "$destination"
     mkdir -p "$destination"
