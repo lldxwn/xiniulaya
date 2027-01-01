@@ -157,11 +157,17 @@ def main():
         if not cached.exists():
             cached.parent.mkdir(parents=True, exist_ok=True)
             temporary = cached.with_suffix(cached.suffix + '.download')
-            with urllib.request.urlopen(item['url'], timeout=180) as response, temporary.open('wb') as target:
-                shutil.copyfileobj(response, target)
-            if digest(temporary) != item['sha256']:
-                temporary.unlink()
-                raise ValueError(f'Download SHA-256 mismatch: {item["name"]}')
+            for attempt in range(3):
+                try:
+                    with urllib.request.urlopen(item['url'], timeout=180) as response, temporary.open('wb') as target:
+                        shutil.copyfileobj(response, target)
+                    if digest(temporary) != item['sha256']:
+                        raise ValueError(f'Download SHA-256 mismatch: {item["name"]}')
+                    break
+                except Exception:
+                    temporary.unlink(missing_ok=True)
+                    if attempt == 2:
+                        raise
             temporary.rename(cached)
         if digest(cached) != item['sha256']:
             raise ValueError(f'Source SHA-256 mismatch: {cached}')
