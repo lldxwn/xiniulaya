@@ -5,7 +5,9 @@
 // 'flutter create' template.
 
 // The application's name. By default this is also the title of the Flutter window.
-PRODUCT_NAME = xiniulaya
+// 中文命名同时决定可执行文件名：macOS 菜单栏、无标题窗口与强制退出
+// 列表显示的是进程名（来自可执行文件名），拼音名会原样暴露给用户。
+PRODUCT_NAME = 喜牛拉雅
 
 // The application's bundle identifier
 PRODUCT_BUNDLE_IDENTIFIER = com.xiniulaya.app
