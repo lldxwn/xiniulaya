@@ -57,7 +57,7 @@ bash tool/build_android_media.sh
 flutter build apk --release --split-per-abi --no-pub
 ```
 
-macOS 版本通过 GitHub Actions 的 macOS 运行器分别构建：
+macOS 版本通过 GitHub Actions 的 macOS 运行器分别构建，每个包只包含对应芯片的单一架构（不再同时打包两种架构）：
 
 - Apple 芯片版：`xiniulaya-<版本>-macos-arm64.zip`
 - Intel 芯片版：`xiniulaya-<版本>-macos-x86_64.zip`
@@ -69,6 +69,11 @@ Windows 构建说明见 `licenses/native/SOURCE-MATERIALS-INCOMPLETE.txt`。
 ## 更新日志
 
 完整记录见 [CHANGELOG.md](CHANGELOG.md)。
+
+### v1.5.40
+
+- 桌面端播放页支持返回箭头、菜单“收起播放页”和 ESC 退出。
+- macOS 安装包按芯片分别只包含 arm64 或 x86_64 单架构，体积明显减小。
 
 ### v1.5.39
 

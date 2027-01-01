@@ -708,11 +708,21 @@ class _PlayerPanelState extends State<PlayerPanel> {
       "lib/pages/player_panel.dart::_PlayerPanelState._onPlayerKey",
     );
 
-    // Descendant controls keep their own activation, editing and navigation.
-    // Also exclude routes above this player, including non-focusing dialogs.
-    if (!node.hasPrimaryFocus || ModalRoute.of(context)?.isCurrent == false) {
+    // Exclude routes above this player, including non-focusing dialogs.
+    if (ModalRoute.of(context)?.isCurrent == false) {
       return KeyEventResult.ignored;
     }
+    // ESC leaves the full player even when a control inside it holds focus.
+    // Child widgets still receive the event first, and menus/dialogs are
+    // separate routes so they close themselves before reaching this handler.
+    if (event.logicalKey == LogicalKeyboardKey.escape) {
+      if (event is KeyDownEvent && widget.expanded) _leavePlayer();
+      return event is KeyDownEvent || event is KeyUpEvent
+          ? KeyEventResult.handled
+          : KeyEventResult.ignored;
+    }
+    // Descendant controls keep their own activation, editing and navigation.
+    if (!node.hasPrimaryFocus) return KeyEventResult.ignored;
     final keyboard = HardwareKeyboard.instance;
     if (keyboard.isControlPressed ||
         keyboard.isAltPressed ||
@@ -759,6 +769,15 @@ class _PlayerPanelState extends State<PlayerPanel> {
               child: child,
             ),
           );
+  }
+
+  /// Leaves the full-screen player page (desktop back arrow, menu and ESC).
+  void _leavePlayer() {
+    AppLog.instance.trace(
+      "lib/pages/player_panel.dart::_PlayerPanelState._leavePlayer",
+    );
+    if (!widget.expanded) return;
+    unawaited(_navigator.maybePop());
   }
 
   void _creatorContextChanged() {
@@ -2486,6 +2505,7 @@ class _PlayerPanelState extends State<PlayerPanel> {
       "lib/pages/player_panel.dart::_PlayerPanelState._topBar",
     );
     final dark = Theme.of(context).brightness == Brightness.dark;
+    final palette = AppPalette.of(context);
     final barHeight = landscape ? 46.0 : AppMetric.topBarHeight;
     // 顶栏不再放返回箭头和「正在播放」，改为居中的「播放 / 文稿」切换，
     // 右侧保留「更多」；整条顶栏透明，与封面背景融合。
@@ -2504,6 +2524,23 @@ class _PlayerPanelState extends State<PlayerPanel> {
         child: Stack(
           alignment: Alignment.center,
           children: [
+            if (_desktopKeyboard)
+              Positioned(
+                left: 0,
+                top: 0,
+                bottom: 0,
+                child: Center(
+                  child: IconButton(
+                    tooltip: '返回',
+                    onPressed: _leavePlayer,
+                    icon: Icon(
+                      Icons.arrow_back_ios_new_rounded,
+                      size: 19,
+                      color: palette.textPrimary,
+                    ),
+                  ),
+                ),
+              ),
             Center(child: _playerTabs()),
             Positioned(
               right: 0,
@@ -2819,6 +2856,7 @@ class _PlayerPanelState extends State<PlayerPanel> {
           if (value == 'editShortcuts') {
             showPlayerShortcutSettings(_navigator.context, _runtime);
           }
+          if (value == 'leavePlayer') _leavePlayer();
         },
         itemBuilder: (context) {
           AppLog.instance.trace(
@@ -2847,6 +2885,12 @@ class _PlayerPanelState extends State<PlayerPanel> {
                   },
                 ),
             _menuItem('editShortcuts', Icons.tune_rounded, '编辑快捷按钮'),
+            if (_desktopKeyboard)
+              _menuItem(
+                'leavePlayer',
+                Icons.keyboard_arrow_down_rounded,
+                '收起播放页',
+              ),
           ];
         },
       ),
@@ -4297,9 +4341,14 @@ class _PlayerPanelState extends State<PlayerPanel> {
         final topBar = _topBar(landscape: landscape);
         // 横竖屏保持同一棵组件树结构，仅切换是否响应点按；否则旋转时
         // PageView 会被重建并回到第 0 页，而标签仍停留在「文稿」。
+        // Desktop windows are usually wide, so auto-hiding the top bar the way
+        // phones do would also hide the only visible way back. Keep it shown.
+        final chromeVisible = _desktopKeyboard
+            ? true
+            : !landscape || _landscapeChromeVisible;
         final Widget content = GestureDetector(
           behavior: HitTestBehavior.translucent,
-          onTap: landscape ? _toggleLandscapeChrome : null,
+          onTap: landscape && !_desktopKeyboard ? _toggleLandscapeChrome : null,
           child: _paneArea(),
         );
         return _withKeyboard(
@@ -4309,9 +4358,9 @@ class _PlayerPanelState extends State<PlayerPanel> {
                 ? PreferredSize(
                     preferredSize: Size.fromHeight(topBarHeight),
                     child: IgnorePointer(
-                      ignoring: !_landscapeChromeVisible,
+                      ignoring: !chromeVisible,
                       child: AnimatedOpacity(
-                        opacity: _landscapeChromeVisible ? 1 : 0,
+                        opacity: chromeVisible ? 1 : 0,
                         duration: const Duration(milliseconds: 180),
                         curve: Curves.easeOut,
                         child: DecoratedBox(

@@ -35,7 +35,34 @@ jobs:
       - name: Build macOS app
         run: flutter build macos --release --no-pub
 
+      - name: Thin app to single architecture
+        env:
+          TARGET_ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          APP="build/macos/Build/Products/Release/xiniulaya.app"
+          # Flutter release builds produce universal binaries. Keep only the
+          # slice this package is for so each download carries one architecture.
+          while IFS= read -r -d '' file; do
+            case "$(file -b "$file")" in
+              *Mach-O*) ;;
+              *) continue ;;
+            esac
+            archs="$(lipo -archs "$file")"
+            if [ "$archs" = "$TARGET_ARCH" ]; then
+              continue
+            fi
+            echo "Thinning $file ($archs -> $TARGET_ARCH)"
+            mode="$(stat -f %Lp "$file")"
+            tmp="${file}.thin"
+            lipo -thin "$TARGET_ARCH" "$file" -output "$tmp"
+            chmod "$mode" "$tmp"
+            mv "$tmp" "$file"
+          done < <(find "$APP" -type f -print0)
+
       - name: Bundle media tools and sign
+        env:
+          TARGET_ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
           APP="build/macos/Build/Products/Release/xiniulaya.app"
@@ -43,10 +70,23 @@ jobs:
           cp build/macos-media/tools/ffmpeg/ffmpeg "$APP/Contents/MacOS/tools/ffmpeg/ffmpeg"
           cp build/macos-media/tools/ffmpeg/ffprobe "$APP/Contents/MacOS/tools/ffmpeg/ffprobe"
           chmod 755 "$APP/Contents/MacOS/tools/ffmpeg/ffmpeg" "$APP/Contents/MacOS/tools/ffmpeg/ffprobe"
+          # Refuse to ship a bundle that still contains another architecture.
+          while IFS= read -r -d '' file; do
+            case "$(file -b "$file")" in
+              *Mach-O*) ;;
+              *) continue ;;
+            esac
+            archs="$(lipo -archs "$file")"
+            if [ "$archs" != "$TARGET_ARCH" ]; then
+              echo "Unexpected architectures in $file: $archs (want $TARGET_ARCH)" >&2
+              exit 1
+            fi
+          done < <(find "$APP" -type f -print0)
           codesign --force --sign - "$APP/Contents/MacOS/tools/ffmpeg/ffmpeg"
           codesign --force --sign - "$APP/Contents/MacOS/tools/ffmpeg/ffprobe"
           codesign --force --deep --sign - "$APP"
           codesign --verify --deep --strict --verbose=2 "$APP"
+          du -sh "$APP"
 
       - name: Package
         run: |
