@@ -116,6 +116,7 @@ class _StartupPageState extends State<StartupPage> {
         }
         candidate = await AppStorage.open(_directory!);
         AppRuntime.applyLogSettings(candidate.state['settings'] as Map);
+        await AppRuntime.demoteOneShotLogLevel(candidate);
         // Validate persisted presentation values before leaving recovery UI.
         final appearance = AppAppearance(candidate);
         if (mounted) {

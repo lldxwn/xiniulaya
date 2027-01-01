@@ -1207,6 +1207,13 @@ class _PlayerPanelState extends State<PlayerPanel> {
               manuscript: manuscript,
               position: (player.position * 1000).round(),
               fontSize: _manuscriptFontSize,
+              onTogglePlay: () {
+                AppLog.instance.trace(
+                  'lib/pages/player_panel.dart::_PlayerPanelState._manuscriptPage.closure#3',
+                );
+                if (player.current?.id != track.id) return;
+                unawaited(_playPause());
+              },
               onSeek: _busy
                   ? null
                   : (milliseconds) {

@@ -262,6 +262,26 @@ class AppRuntime extends ChangeNotifier {
   Timer? _usageTimer;
   int libraryRevision = 0;
 
+  /// “详细”日志只在本次启动生效：启动时读到已保存的 debug 后把持久设置
+  /// 改回普通，本次仍在内存中使用 debug，下次启动恢复普通级别。
+  static Future<void> demoteOneShotLogLevel(AppStorage storage) async {
+    try {
+      final settings = storage.state['settings'];
+      if (settings is! Map) return;
+      final development = settings['development'];
+      if (development is! Map || development['logLevel'] != 'debug') return;
+      await storage.transaction((state) {
+        final current = state['settings'];
+        if (current is! Map) return;
+        final development = current['development'];
+        if (development is! Map) return;
+        development['logLevel'] = 'info';
+      });
+    } catch (_) {
+      // 降级失败时本次仍以详细级别运行，不影响日志写入。
+    }
+  }
+
   static void applyLogSettings(Map settings) {
     AppLog.instance.trace(
       "lib/services/app_runtime.dart::AppRuntime.applyLogSettings",
@@ -1182,6 +1202,7 @@ class AppRuntime extends ChangeNotifier {
           _restoreNeedsReload = true;
         }
         applyLogSettings(storage.state['settings'] as Map);
+        await demoteOneShotLogLevel(storage);
         await downloads.reload();
         _cachedDownloadStates
           ..clear()

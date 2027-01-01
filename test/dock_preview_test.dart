@@ -1,28 +1,12 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xmly_flutter/common/theme.dart';
 import 'package:xmly_flutter/common/widgets/app_glass_dock.dart';
 import 'package:xmly_flutter/common/widgets/app_segmented_tabs.dart';
 import 'package:xmly_flutter/common/widgets/playback_action_button.dart';
 
-Future<void> _loadFonts() async {
-  final loader = FontLoader('HarmonyOS Sans SC');
-  for (final asset in const [
-    'assets/fonts/HarmonyOS_Sans_SC_Regular.ttf',
-    'assets/fonts/HarmonyOS_Sans_SC_Medium.ttf',
-    'assets/fonts/HarmonyOS_Sans_SC_Bold.ttf',
-  ]) {
-    loader.addFont(
-      rootBundle.load(asset).then((data) => ByteData.view(data.buffer)),
-    );
-  }
-  await loader.load();
-}
-
 void main() {
   testWidgets('dock + tabs layout', (tester) async {
-    await _loadFonts();
     tester.view.physicalSize = const Size(1080, 2400);
     tester.view.devicePixelRatio = 3;
     addTearDown(tester.view.reset);
@@ -117,7 +101,6 @@ void main() {
   });
 
   testWidgets('dock, tabs and tool grid survive 2.0x text', (tester) async {
-    await _loadFonts();
     tester.view.physicalSize = const Size(1080, 2400);
     tester.view.devicePixelRatio = 3;
     addTearDown(tester.view.reset);

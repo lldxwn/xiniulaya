@@ -1,23 +1,8 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xmly_flutter/common/theme.dart';
 import 'package:xmly_flutter/common/widgets/app_controls.dart';
 import 'package:xmly_flutter/pages/album_action_bar.dart';
-
-Future<void> _loadFonts() async {
-  final loader = FontLoader('HarmonyOS Sans SC');
-  for (final asset in const [
-    'assets/fonts/HarmonyOS_Sans_SC_Regular.ttf',
-    'assets/fonts/HarmonyOS_Sans_SC_Medium.ttf',
-    'assets/fonts/HarmonyOS_Sans_SC_Bold.ttf',
-  ]) {
-    loader.addFont(
-      rootBundle.load(asset).then((data) => ByteData.view(data.buffer)),
-    );
-  }
-  await loader.load();
-}
 
 /// A settings sheet and a queue row, rendered at the 360dp phone baseline.
 ///
@@ -127,7 +112,6 @@ Widget _sheet({required double scale}) {
 void main() {
   for (final scale in [1.0, 2.0]) {
     testWidgets('settings sheet at ${scale}x', (tester) async {
-      await _loadFonts();
       tester.view.physicalSize = const Size(1080, 2400);
       tester.view.devicePixelRatio = 3;
       addTearDown(tester.view.reset);

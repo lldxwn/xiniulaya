@@ -24,6 +24,8 @@ class AppLog {
 
   AppLog._();
   static final instance = AppLog._();
+  static const historySessions = 3;
+  static const _cleanExitName = '.clean-exit';
   static const retainedBytesLimit = 1024 * 1024;
   static const batchBytes = 64 * 1024;
   static const fileBytesLimit = 8 * 1024 * 1024;
@@ -51,7 +53,7 @@ class AppLog {
   File? _file;
   bool _initialized = false, _closed = false, _inside = false;
   bool _automaticFlushQueued = false, _promptClaimed = false;
-  bool _prepared = false, _urgentFlush = false;
+  bool _prepared = false, _urgentFlush = false, _interrupted = false;
   String? _initialTrace;
   Future<void>? _initializing;
   Future<void> _work = Future<void>.value();
@@ -210,6 +212,9 @@ class AppLog {
     final initial = _initialTrace;
     _initialTrace = null;
     if (initial != null) trace(initial);
+    if (_interrupted) {
+      write(AppLogLevel.warning, 'runtime', '检测到上次运行未正常结束，日志可能缺少最后部分');
+    }
     _notify();
   }
 
@@ -263,9 +268,21 @@ class AppLog {
     final type = await FileSystemEntity.type(file.path, followLinks: false);
     if (type == FileSystemEntityType.notFound) {
       final sessions = await _listSessions();
+      final root = _root!;
+      final cleanExit = File(p.join(root.path, _cleanExitName));
+      if (await FileSystemEntity.type(cleanExit.path, followLinks: false) ==
+          FileSystemEntityType.file) {
+        try {
+          await cleanExit.delete();
+        } on FileSystemException {
+          // A leftover marker only suppresses one interrupted-run notice.
+        }
+      } else if (sessions.isNotEmpty) {
+        _interrupted = true;
+      }
       // Delete only owned, ordinary files; never follow a link, including a link
       // substituted since enumeration. The current process has a single writer.
-      for (final session in sessions.skip(6)) {
+      for (final session in sessions.skip(historySessions)) {
         final path = session.path;
         if (path != null &&
             await FileSystemEntity.type(path, followLinks: false) ==
@@ -559,10 +576,13 @@ class AppLog {
         throw const FileSystemException('日志文件不可用或为链接');
       }
       handle = await file.open(mode: FileMode.append);
-      if (await handle.length() < _committedLength) {
+      final existingLength = await handle.length();
+      if (existingLength < _committedLength) {
         throw const FileSystemException('日志已提交内容丢失');
       }
-      await handle.truncate(_committedLength);
+      if (existingLength > _committedLength) {
+        await handle.truncate(_committedLength);
+      }
       await handle.setPosition(_committedLength);
       batch = _pending
           .takeWhile((line) => line.sequence <= cutoff)
@@ -639,21 +659,25 @@ class AppLog {
         }
         handle = output;
       }
+      final buffer = BytesBuilder(copy: false);
       var warningWritten = false;
       for (final line in batch) {
         if (warning != null &&
             !warningWritten &&
             line.sequence > missingLastSequence!) {
-          await handle.writeFrom(warning);
+          buffer.add(warning);
           length += warning.length;
           warningWritten = true;
         }
-        await handle.writeFrom(line.bytes);
+        buffer.add(line.bytes);
         length += line.bytes.length;
       }
       if (warning != null && !warningWritten) {
-        await handle.writeFrom(warning);
+        buffer.add(warning);
         length += warning.length;
+      }
+      if (buffer.isNotEmpty) {
+        await handle.writeFrom(buffer.takeBytes());
       }
       await handle.flush();
       if (replacement != null) {
@@ -804,7 +828,7 @@ class AppLog {
       }
       result = result
           .where((session) => session.fileName != name)
-          .take(6)
+          .take(historySessions)
           .toList();
       result.add(
         LogSession(
@@ -820,7 +844,7 @@ class AppLog {
         return time == 0 ? b.fileName.compareTo(a.fileName) : time;
       });
     }
-    return List.unmodifiable(result.take(7));
+    return List.unmodifiable(result.take(historySessions + 1));
   });
 
   Future<List<LogSession>> _listSessions() async {
@@ -856,6 +880,59 @@ class AppLog {
       return time == 0 ? b.fileName.compareTo(a.fileName) : time;
     });
     return List.unmodifiable(result);
+  }
+
+  /// Deletes one non-current owned session file. The active session cannot be
+  /// removed while it is still being written.
+  Future<bool> deleteSession(String fileName) {
+    if (!_ownedName.hasMatch(fileName) ||
+        p.basename(fileName) != fileName ||
+        fileName == _fileName) {
+      return Future.value(false);
+    }
+    return _serialize(() async {
+      final root = _root;
+      if (root == null) return false;
+      final file = File(p.join(root.path, fileName));
+      try {
+        if (await FileSystemEntity.type(file.path, followLinks: false) !=
+            FileSystemEntityType.file) {
+          return false;
+        }
+        await file.delete();
+        _notify();
+        return true;
+      } on FileSystemException {
+        return false;
+      }
+    });
+  }
+
+  /// Deletes every history session except the active one and returns how many
+  /// files were removed.
+  Future<int> clearHistory() {
+    return _serialize(() async {
+      final root = _root;
+      if (root == null) return 0;
+      var removed = 0;
+      for (final session in await _listSessions()) {
+        if (session.isCurrent) continue;
+        final path = session.path;
+        if (path == null) continue;
+        try {
+          if (await FileSystemEntity.type(path, followLinks: false) !=
+              FileSystemEntityType.file) {
+            continue;
+          }
+          await File(path).delete();
+          removed++;
+        } on FileSystemException {
+          // Keep clearing the rest; a partially cleaned history is fine.
+        }
+      }
+      if (removed > 0) _notify();
+      return removed;
+    });
   }
 
   Future<LogSnapshot> snapshot(String fileName) {
@@ -1037,6 +1114,15 @@ class AppLog {
     _closed = true;
     _timer?.cancel();
     await flush();
+    final root = _root;
+    if (root != null && _initialized) {
+      try {
+        await File(p.join(root.path, _cleanExitName))
+            .writeAsString(_sessionId ?? '', flush: true);
+      } on FileSystemException {
+        // The marker is best effort; the next run may report an interrupted end.
+      }
+    }
     await _status.close();
     await _errors.close();
   }

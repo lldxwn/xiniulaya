@@ -164,6 +164,75 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('点击当前播放行触发暂停恢复而不是跳转', (tester) async {
+    tester.view.physicalSize = const Size(400, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final manuscript = Manuscript.fromTimedJson([
+      {'start': 0, 'end': 4000, 'text': '当前正在播放的这一行'},
+      {'start': 4000, 'end': 8000, 'text': '下一行内容'},
+    ])!;
+    var toggles = 0, seeks = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: TimedManuscriptReader(
+            manuscript: manuscript,
+            position: 1000,
+            onSeek: (_) => seeks++,
+            onTogglePlay: () => toggles++,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.descendant(
+        of: find.byKey(const ValueKey('manuscriptActiveLine')),
+        matching: find.byType(GestureDetector),
+      ),
+    );
+    await tester.pump();
+    expect(toggles, 1);
+    expect(seeks, 0);
+  });
+
+  testWidgets('点击其他文稿行仍然跳转到该行', (tester) async {
+    tester.view.physicalSize = const Size(400, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final manuscript = Manuscript.fromTimedJson([
+      {'start': 0, 'end': 4000, 'text': '第一行内容'},
+      {'start': 4000, 'end': 8000, 'text': '第二行内容'},
+    ])!;
+    var toggles = 0;
+    final seeks = <int>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: TimedManuscriptReader(
+            manuscript: manuscript,
+            position: 5000,
+            onSeek: seeks.add,
+            onTogglePlay: () => toggles++,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.descendant(
+        of: find.byKey(const ValueKey('manuscriptLine:0')),
+        matching: find.byType(GestureDetector),
+      ),
+    );
+    await tester.pump();
+    expect(toggles, 0);
+    expect(seeks, [0]);
+  });
+
   testWidgets('全屏文稿支持自定义字号并重新排版', (tester) async {
     tester.view.physicalSize = const Size(400, 800);
     tester.view.devicePixelRatio = 1;

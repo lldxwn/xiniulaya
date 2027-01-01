@@ -531,6 +531,7 @@ class TimedManuscriptReader extends StatefulWidget {
     required this.manuscript,
     required this.position,
     required this.onSeek,
+    this.onTogglePlay,
     this.fontSize = kDefaultManuscriptFontSize,
     super.key,
   });
@@ -540,6 +541,10 @@ class TimedManuscriptReader extends StatefulWidget {
   /// Playback position in milliseconds.
   final int position;
   final ValueChanged<int>? onSeek;
+
+  /// Tapping the line currently being played toggles pause/resume instead of
+  /// seeking, so the active line doubles as a playback control.
+  final VoidCallback? onTogglePlay;
 
   /// Reading font size in logical pixels.
   final double fontSize;
@@ -850,7 +855,14 @@ class _TimedManuscriptReaderState extends State<TimedManuscriptReader> {
                   left: 12,
                   child: GestureDetector(
                     behavior: HitTestBehavior.opaque,
-                    onTap: widget.onSeek == null
+                    onTap: current && widget.onTogglePlay != null
+                        ? () {
+                            AppLog.instance.trace(
+                              'lib/pages/timed_manuscript_reader.dart::_TimedManuscriptReaderState._lineItem.togglePlay',
+                            );
+                            widget.onTogglePlay!();
+                          }
+                        : widget.onSeek == null
                         ? null
                         : () {
                             AppLog.instance.trace(

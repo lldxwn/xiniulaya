@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import '../common/theme.dart';
 import '../common/widgets/app_icon.dart';
 import '../common/widgets/app_controls.dart';
+import '../common/widgets/confirmation_dialog.dart';
 import '../services/app_log.dart';
 import '../services/app_runtime.dart';
 import '../services/error_reporting.dart';
@@ -325,6 +326,88 @@ class _DeveloperSettingsPageState extends State<DeveloperSettingsPage> {
     return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MiB';
   }
 
+  bool _selectedIsCurrent() {
+    return _sessions.any((session) {
+      AppLog.instance.trace(
+        "lib/pages/developer_settings_page.dart::_DeveloperSettingsPageState._selectedIsCurrent.closure#1",
+      );
+      return session.fileName == _selected && session.isCurrent;
+    });
+  }
+
+  Future<void> _deleteSelected() {
+    AppLog.instance.trace(
+      "lib/pages/developer_settings_page.dart::_DeveloperSettingsPageState._deleteSelected",
+    );
+    return _log.runWithErrorScope(() async {
+      final name = _selected;
+      if (_busy || name == null || _selectedIsCurrent()) return;
+      if (!await showConfirmationDialog(
+        context,
+        const Text('删除此日志文件？'),
+        confirmLabel: '删除',
+      )) {
+        return;
+      }
+      if (!mounted) return;
+      setState(() {
+        _busy = true;
+        _error = null;
+      });
+      var removed = false;
+      try {
+        removed = await _log.deleteSession(name);
+      } finally {
+        if (mounted) setState(() => _busy = false);
+      }
+      if (!mounted) return;
+      if (!removed) {
+        setState(() => _error = '删除日志失败');
+        return;
+      }
+      _message('已删除所选日志');
+      await _refresh();
+    });
+  }
+
+  Future<void> _clearHistory() {
+    AppLog.instance.trace(
+      "lib/pages/developer_settings_page.dart::_DeveloperSettingsPageState._clearHistory",
+    );
+    return _log.runWithErrorScope(() async {
+      if (_busy) return;
+      final count = _sessions.where((session) {
+        AppLog.instance.trace(
+          "lib/pages/developer_settings_page.dart::_DeveloperSettingsPageState._clearHistory.closure#1",
+        );
+        return !session.isCurrent;
+      }).length;
+      if (count == 0) return;
+      if (!await showConfirmationDialog(
+        context,
+        Text('清空 $count 个历史日志文件？'),
+        content: const Text('本次运行正在使用的日志会保留。'),
+        confirmLabel: '清空',
+      )) {
+        return;
+      }
+      if (!mounted) return;
+      setState(() {
+        _busy = true;
+        _error = null;
+      });
+      var removed = 0;
+      try {
+        removed = await _log.clearHistory();
+      } finally {
+        if (mounted) setState(() => _busy = false);
+      }
+      if (!mounted) return;
+      _message(removed > 0 ? '已清空 $removed 个历史日志' : '没有可清空的日志');
+      await _refresh();
+    });
+  }
+
   static String _sessionLabel(LogSession session) {
     AppLog.instance.trace(
       "lib/pages/developer_settings_page.dart::_DeveloperSettingsPageState._sessionLabel",
@@ -437,6 +520,19 @@ class _DeveloperSettingsPageState extends State<DeveloperSettingsPage> {
                             ],
                           ),
                         ),
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(20, 2, 20, 6),
+                          child: Align(
+                            alignment: Alignment.centerLeft,
+                            child: Text(
+                              '共 ${_sessions.length} 个文件 · 合计 ${_size(_sessions.fold<int>(0, (sum, session) => sum + session.byteLength))}',
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                color: palette.textFaint,
+                              ),
+                            ),
+                          ),
+                        ),
                         AppFieldRow(
                           title: '日志文件',
                           caption: _selected == null ? '暂无日志' : _selected,
@@ -516,6 +612,33 @@ class _DeveloperSettingsPageState extends State<DeveloperSettingsPage> {
                                       },
                                 icon: const Icon(Icons.copy_outlined, size: 18),
                                 label: const Text('复制到剪贴板'),
+                              ),
+                              OutlinedButton.icon(
+                                onPressed:
+                                    _busy ||
+                                        _selected == null ||
+                                        _selectedIsCurrent()
+                                    ? null
+                                    : _deleteSelected,
+                                icon: const Icon(
+                                  Icons.delete_outline,
+                                  size: 18,
+                                ),
+                                label: const Text('删除此日志'),
+                              ),
+                              OutlinedButton.icon(
+                                onPressed:
+                                    _busy ||
+                                        !_sessions.any(
+                                          (session) => !session.isCurrent,
+                                        )
+                                    ? null
+                                    : _clearHistory,
+                                icon: const Icon(
+                                  Icons.delete_sweep_outlined,
+                                  size: 18,
+                                ),
+                                label: const Text('清空历史'),
                               ),
                               TextButton.icon(
                                 onPressed: _busy ? null : _refresh,

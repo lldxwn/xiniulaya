@@ -41,6 +41,8 @@ android {
     packaging {
         jniLibs {
             useLegacyPackaging = true
+            // Desktop window/tray native library; not registered or used on Android.
+            excludes += "**/libcnativeapi.so"
             keepDebugSymbols += setOf("**/libxmplus_ffmpeg.so", "**/libxmplus_ffprobe.so")
         }
     }
@@ -58,6 +60,7 @@ android {
 
     buildTypes {
         release {
+            isShrinkResources = true
             signingConfig = signingConfigs.findByName("release")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
@@ -75,6 +78,21 @@ kotlin {
 
 flutter {
     source = "../.."
+}
+
+// Web-only assets pulled in by cross-platform packages are never read on Android.
+// Remove them after Flutter copies its asset bundle into the merged assets directory.
+tasks.matching { it.name == "copyFlutterAssetsRelease" }.configureEach {
+    val copyTask = this as org.gradle.api.tasks.Copy
+    doLast {
+        val assetsRoot = copyTask.destinationDir.resolve("flutter_assets")
+        listOf(
+            "packages/media_kit/assets/web/hls1.4.10.js",
+            "packages/flutter_inappwebview/assets/t_rex_runner/t-rex.html",
+            "packages/flutter_inappwebview/assets/t_rex_runner/t-rex.css",
+            "packages/flutter_inappwebview_web/assets/web/web_support.js",
+        ).forEach { relativePath -> File(assetsRoot, relativePath).delete() }
+    }
 }
 
 val sentryUploadEnabled = !System.getenv("SENTRY_AUTH_TOKEN").isNullOrBlank() &&

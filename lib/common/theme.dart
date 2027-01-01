@@ -737,7 +737,6 @@ ThemeData getThemeData({
 }) {
   AppLog.instance.trace("lib/common/theme.dart::getThemeData");
 
-  const fontFamily = 'HarmonyOS Sans SC';
   final dark = brightness == Brightness.dark;
   final seeded = ColorScheme.fromSeed(
     seedColor: seedColor,
@@ -766,7 +765,6 @@ ThemeData getThemeData({
   return ThemeData(
     useMaterial3: true,
     colorScheme: colorScheme,
-    fontFamily: fontFamily,
     extensions: <ThemeExtension<dynamic>>[palette],
     scaffoldBackgroundColor: palette.bg,
     canvasColor: palette.bg,
@@ -883,7 +881,6 @@ ThemeData getThemeData({
       closeIconColor: Colors.white70,
       backgroundColor: const Color(0xFF232522),
       contentTextStyle: const TextStyle(
-        fontFamily: fontFamily,
         fontSize: 13,
         height: 1.35,
         color: Color(0xFFF4F2EC),
@@ -900,18 +897,12 @@ ThemeData getThemeData({
       iconSize: 18,
       menuPadding: const EdgeInsets.symmetric(vertical: 5),
       textStyle: TextStyle(
-        fontFamily: fontFamily,
         fontSize: 14.5,
         height: 1.3,
         color: palette.textPrimary,
       ),
       labelTextStyle: WidgetStatePropertyAll(
-        TextStyle(
-          fontFamily: fontFamily,
-          fontSize: 14.5,
-          height: 1.3,
-          color: palette.textPrimary,
-        ),
+        TextStyle(fontSize: 14.5, height: 1.3, color: palette.textPrimary),
       ),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(14),
@@ -937,14 +928,12 @@ ThemeData getThemeData({
         borderRadius: BorderRadius.circular(AppMetric.radiusDialog),
       ),
       titleTextStyle: TextStyle(
-        fontFamily: fontFamily,
         fontSize: 17,
         fontWeight: FontWeight.w600,
         color: palette.textPrimary,
       ),
       backgroundColor: palette.raised,
       contentTextStyle: TextStyle(
-        fontFamily: fontFamily,
         fontSize: 14,
         height: 1.55,
         color: palette.textSecondary,
@@ -973,7 +962,6 @@ ThemeData getThemeData({
       padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
       margin: const EdgeInsets.symmetric(horizontal: 12),
       textStyle: TextStyle(
-        fontFamily: fontFamily,
         fontSize: 12,
         height: 1.2,
         color: colorScheme.onInverseSurface,
@@ -1004,11 +992,7 @@ ThemeData getThemeData({
       filled: true,
       isDense: true,
       fillColor: palette.sunken,
-      hintStyle: TextStyle(
-        fontFamily: fontFamily,
-        fontSize: 14,
-        color: palette.textFaint,
-      ),
+      hintStyle: TextStyle(fontSize: 14, color: palette.textFaint),
       constraints: const BoxConstraints(minHeight: AppMetric.fieldHeight),
       contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       border: OutlineInputBorder(
