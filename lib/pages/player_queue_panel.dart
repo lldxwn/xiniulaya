@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -9,6 +10,7 @@ import '../common/widgets/app_scrollbar.dart';
 import '../models/xmly_models.dart';
 import '../services/app_log.dart';
 import '../services/app_runtime.dart';
+import '../services/download_service.dart';
 import '../services/player_service.dart';
 import 'playback_mode_control.dart';
 
@@ -90,6 +92,12 @@ class _PlayerQueuePanelState extends State<PlayerQueuePanel> {
   bool _confirmClear = false;
   String? _error;
   Object? _runtimeSignature;
+  bool _loadingHead = false, _loadingTail = false;
+  bool _headDone = false, _tailDone = false;
+  String? _headError, _tailError;
+  int? _queueScope;
+  double? _lastScrollPixels;
+  bool _nearTop = true;
 
   @override
   void initState() {
@@ -142,12 +150,14 @@ class _PlayerQueuePanelState extends State<PlayerQueuePanel> {
     _tracks = widget.runtime.player.queue;
     final anchor = _tracks.indexWhere((track) => track.id == _position.trackId);
     final index = anchor >= 0 ? anchor : widget.runtime.player.cursor;
+    final initialOffset =
+        (math.max(0, index) + (anchor >= 0 ? _position.fraction : 0)) *
+        _rowExtent;
+    _nearTop = initialOffset <= _scrollEdge;
     _scroll = ScrollController(
-      initialScrollOffset:
-          (math.max(0, index) + (anchor >= 0 ? _position.fraction : 0)) *
-          _rowExtent,
+      initialScrollOffset: initialOffset,
       keepScrollOffset: false,
-    )..addListener(_remember);
+    )..addListener(_onScroll);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _remember();
     });
@@ -161,6 +171,146 @@ class _PlayerQueuePanelState extends State<PlayerQueuePanel> {
     _position
       ..trackId = _tracks[index].id
       ..fraction = (row - index).clamp(0, 1);
+  }
+
+  static const _scrollEdge = 160.0;
+
+  void _onScroll() {
+    _remember();
+    final scroll = _scroll;
+    if (scroll == null || !scroll.hasClients) return;
+    final pixels = scroll.position.pixels;
+    final nearTop = pixels <= _scrollEdge;
+    if (nearTop != _nearTop) {
+      _nearTop = nearTop;
+      if (mounted) setState(() {});
+    }
+    final previous = _lastScrollPixels;
+    _lastScrollPixels = pixels;
+    if (previous != null && (pixels - previous).abs() < 0.5) return;
+    _maybeLoadMore();
+  }
+
+  void _syncQueueScope(PlayerService player) {
+    final tracks = player.queue;
+    final scope = Object.hash(
+      player.queueSource,
+      player.sourceAlbumId,
+      tracks.isEmpty ? '' : tracks.first.id,
+      tracks.isEmpty ? '' : tracks.last.id,
+      tracks.length,
+    );
+    if (_queueScope == scope) return;
+    _queueScope = scope;
+    _headDone = false;
+    _tailDone = false;
+    _headError = null;
+    _tailError = null;
+  }
+
+  void _maybeLoadMore() {
+    if (!mounted || _tracks.isEmpty) return;
+    if (_loadingHead || _loadingTail) return;
+    final scroll = _scroll;
+    if (scroll == null || !scroll.hasClients) return;
+    final player = widget.runtime.player;
+    if (player.queueSource != 'album' || player.sourceAlbumId.isEmpty) return;
+    const edge = _scrollEdge;
+    final position = scroll.position;
+    if (position.pixels <= edge &&
+        player.queueHasEarlier &&
+        !_headDone &&
+        !_loadingHead &&
+        _headError == null) {
+      unawaited(_loadHead());
+    } else if (position.pixels >= position.maxScrollExtent - edge &&
+        player.queueHasLater &&
+        !_tailDone &&
+        !_loadingTail &&
+        _tailError == null) {
+      unawaited(_loadTail());
+    }
+  }
+
+  Future<void> _loadHead() async {
+    if (_loadingHead || _loadingTail) return;
+    final player = widget.runtime.player;
+    final beforeOffset = _scroll?.offset ?? 0;
+    setState(() {
+      _loadingHead = true;
+      _headError = null;
+    });
+    try {
+      final added = await player.loadMoreQueueHead();
+      if (!mounted) return;
+      if (added <= 0) {
+        setState(() => _headDone = true);
+        return;
+      }
+      setState(() {});
+      // 前面插入新行后补偿滚动位置，保持当前阅读内容不跳动。
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        final scroll = _scroll;
+        if (scroll == null || !scroll.hasClients) return;
+        final target = (beforeOffset + added * _rowExtent).clamp(
+          0.0,
+          scroll.position.maxScrollExtent,
+        );
+        scroll.jumpTo(target);
+        _remember();
+      });
+    } on DownloadStopped {
+      // 播放请求已变化，忽略这次分页加载。
+    } catch (error, stack) {
+      _recordQueueError(
+        'Load earlier queue failed',
+        error,
+        stack,
+        recoverable: true,
+      );
+      if (mounted) {
+        setState(() {
+          _headError = error is XmlyException ? error.message : '加载失败，点击重试';
+        });
+      }
+    } finally {
+      if (mounted) setState(() => _loadingHead = false);
+    }
+  }
+
+  Future<void> _loadTail() async {
+    if (_loadingTail || _loadingHead) return;
+    final player = widget.runtime.player;
+    setState(() {
+      _loadingTail = true;
+      _tailError = null;
+    });
+    try {
+      final added = await player.loadMoreQueueTail();
+      if (!mounted) return;
+      if (added <= 0) {
+        setState(() => _tailDone = true);
+        return;
+      }
+      setState(() {});
+    } on DownloadStopped {
+      // 播放请求已变化，忽略这次分页加载。
+    } catch (error, stack) {
+      _recordQueueError(
+        'Load later queue failed',
+        error,
+        stack,
+        recoverable: true,
+      );
+      if (mounted) {
+        setState(() {
+          _tailError = error is XmlyException ? error.message : '加载失败，点击重试';
+        });
+      }
+    } finally {
+      if (mounted) setState(() => _loadingTail = false);
+    }
   }
 
   @override
@@ -237,11 +387,15 @@ class _PlayerQueuePanelState extends State<PlayerQueuePanel> {
           final player = widget.runtime.player;
           final palette = AppPalette.of(context);
           _tracks = player.queue;
+          _syncQueueScope(player);
           final remaining = _remaining(player);
+          final paged =
+              player.queueSource == 'album' && player.sourceAlbumId.isNotEmpty;
           return Column(
             children: [
               _summary(player, palette, remaining),
               _toolbar(player, palette),
+              if (paged) _headStatus(player, palette),
               if (_confirmClear) _clearConfirm(palette),
               if (_error != null)
                 Padding(
@@ -298,6 +452,59 @@ class _PlayerQueuePanelState extends State<PlayerQueuePanel> {
           );
         },
       ),
+    );
+  }
+
+  Widget _headStatus(PlayerService player, AppPalette palette) {
+    final hasEarlier = player.queueHasEarlier && !_headDone;
+    final hasLater = player.queueHasLater && !_tailDone;
+    String? text;
+    VoidCallback? retry;
+    var busy = false;
+    if (_loadingHead) {
+      text = '正在加载更早的节目…';
+      busy = true;
+    } else if (_headError != null) {
+      text = '加载失败，点击重试';
+      retry = _loadHead;
+    } else if (!hasEarlier && _nearTop) {
+      text = hasLater ? '已到列表开头' : '已加载全部列表';
+    }
+    return SizedBox(
+      height: 24,
+      child: text == null
+          ? null
+          : Center(
+              child: GestureDetector(
+                onTap: retry,
+                behavior: HitTestBehavior.opaque,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (busy) ...[
+                      SizedBox(
+                        width: 10,
+                        height: 10,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 1.5,
+                          color: palette.textFaint,
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                    ],
+                    Text(
+                      text,
+                      maxLines: 1,
+                      style: TextStyle(
+                        fontSize: 10,
+                        height: 1.2,
+                        color: palette.textFaint,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
     );
   }
 
@@ -391,12 +598,6 @@ class _PlayerQueuePanelState extends State<PlayerQueuePanel> {
                   ),
                 ),
               ),
-              const SizedBox(width: 4),
-              IconButton(
-                tooltip: '收起播放列表',
-                onPressed: () => Navigator.of(context).maybePop(),
-                icon: AppIcon('i-down', size: 18, color: palette.textSecondary),
-              ),
             ],
           ),
         ),
@@ -482,6 +683,14 @@ class _PlayerQueuePanelState extends State<PlayerQueuePanel> {
     );
   }
 
+  /// 序号列按当前最大序号（队列长度）位数自适应，避免 4 位数换行。
+  double _serialWidth(int ordinal) {
+    final widest = math.max(_tracks.length, ordinal);
+    final digits = widest <= 0 ? 1 : '$widest'.length;
+    final width = digits * MediaQuery.textScalerOf(context).scale(6.2) + 2;
+    return width < 22 ? 22 : width;
+  }
+
   Widget _row(
     BuildContext context,
     PlayerService player,
@@ -519,9 +728,12 @@ class _PlayerQueuePanelState extends State<PlayerQueuePanel> {
                 ),
               ),
               SizedBox(
-                width: 22,
+                width: _serialWidth(index + 1),
                 child: Text(
                   '${index + 1}',
+                  maxLines: 1,
+                  softWrap: false,
+                  overflow: TextOverflow.visible,
                   textAlign: TextAlign.center,
                   style: TextStyle(
                     fontSize: 10.5,
@@ -621,6 +833,19 @@ class _PlayerQueuePanelState extends State<PlayerQueuePanel> {
     final canRefresh =
         player.queueSource == 'album' && player.sourceAlbumId.isNotEmpty;
     final tight = MediaQuery.sizeOf(context).height < 480;
+    String? tailText;
+    VoidCallback? tailRetry;
+    if (canRefresh) {
+      final hasLater = player.queueHasLater && !_tailDone;
+      if (_loadingTail) {
+        tailText = '正在加载更多…';
+      } else if (_tailError != null) {
+        tailText = '加载失败，点击重试';
+        tailRetry = _loadTail;
+      } else if (!hasLater) {
+        tailText = '已加载全部列表';
+      }
+    }
     return Container(
       padding: EdgeInsets.fromLTRB(14, tight ? 4 : 8, 14, tight ? 4 : 12),
       decoration: BoxDecoration(
@@ -629,14 +854,30 @@ class _PlayerQueuePanelState extends State<PlayerQueuePanel> {
       child: Row(
         children: [
           Expanded(
-            child: Text(
-              '拖动手柄可调整顺序',
-              style: TextStyle(
-                fontSize: 9.5,
-                height: 1.4,
-                color: palette.textFaint,
-              ),
-            ),
+            child: tailText == null
+                ? Text(
+                    '拖动手柄可调整顺序',
+                    style: TextStyle(
+                      fontSize: 9.5,
+                      height: 1.4,
+                      color: palette.textFaint,
+                    ),
+                  )
+                : GestureDetector(
+                    onTap: tailRetry,
+                    behavior: HitTestBehavior.opaque,
+                    child: Text(
+                      tailText,
+                      maxLines: 1,
+                      style: TextStyle(
+                        fontSize: 9.5,
+                        height: 1.4,
+                        color: _tailError != null
+                            ? palette.accent
+                            : palette.textSecondary,
+                      ),
+                    ),
+                  ),
           ),
           if (canRefresh)
             _QueuePill(

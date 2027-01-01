@@ -17,7 +17,6 @@ enum PlayerQuickAction {
   bookmark('书签', '书签', Icons.bookmark_add_outlined),
   like('点赞', '点赞', Icons.thumb_up_outlined),
   queue('播放列表', '列表', Icons.queue_music_rounded),
-  manuscript('文稿', '文稿', Icons.article_outlined),
   comments('评论', '评论', Icons.comment_outlined),
   segments('片头片尾', '片头片尾', Icons.fast_forward_rounded),
   settings('播放设置', '设置', Icons.settings_rounded),

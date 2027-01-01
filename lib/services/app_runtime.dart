@@ -8,6 +8,7 @@ import 'package:synchronized/synchronized.dart';
 
 import '../api/xmly_client.dart';
 import '../api/xmly_catalogue.dart';
+import '../api/xmly_profile.dart';
 import '../api/xmly_rewards.dart';
 import '../storage/app_storage.dart';
 import '../storage/config_archive.dart';
@@ -17,6 +18,8 @@ import 'close_sequence.dart';
 import 'album_cache.dart';
 import 'android_background_service.dart';
 import 'auto_download_service.dart';
+import 'account_nicknames.dart';
+import 'auto_reward_service.dart';
 import 'usage_ledger.dart';
 import '../models/xmly_models.dart';
 import 'download_service.dart';
@@ -46,10 +49,20 @@ class AppRuntime extends ChangeNotifier {
       storage: storage,
       secrets: secrets,
       quiesce: quiesce,
-      settle: settle,
       quiesceForRestore: _quiesceForRestore,
+      prepareAccountChange: _prepareAccountChange,
     );
     ledger = UsageLedger(storage: storage, clientFor: accounts.clientFor);
+    autoRewards = AutoRewardService(
+      storage: storage,
+      accountFor: _rewardAccount,
+    );
+    nicknames = AccountNicknames(
+      storage: storage,
+      load: (identity, uid) =>
+          XmlyProfile(accounts.clientFor(identity)).load(uid),
+    );
+    nicknames.addListener(_nicknamesChanged);
     settlementHandlers.add(() {
       AppLog.instance.trace(
         "lib/services/app_runtime.dart::AppRuntime.new.closure#1",
@@ -60,7 +73,7 @@ class AppRuntime extends ChangeNotifier {
       AppLog.instance.trace(
         "lib/services/app_runtime.dart::AppRuntime.new.closure#2",
       );
-      return closing ? ledger.settleForExit() : ledger.settle();
+      return closing ? ledger.captureForRestore() : ledger.settle();
     });
     pipeline = MediaPipeline(accounts: accounts, anonymous: anonymous);
     downloads = DownloadService(
@@ -71,7 +84,6 @@ class AppRuntime extends ChangeNotifier {
       processOnly: pipeline.processOnly,
       discardSource: pipeline.discardSource,
       anonymous: anonymous,
-      beforeAdmission: _claimForDownload,
     );
     downloadVerifier = DownloadVerifier(downloads);
     autoDownloads = AutoDownloadService(
@@ -166,12 +178,6 @@ class AppRuntime extends ChangeNotifier {
           polling: accountIdentity == null ? null : false,
         );
       },
-      confirmDownload: (batch) async {
-        AppLog.instance.trace(
-          "lib/services/app_runtime.dart::AppRuntime.new.closure#7",
-        );
-        return await confirmDownload?.call(batch) ?? false;
-      },
       exitApplication: () async {
         AppLog.instance.trace(
           "lib/services/app_runtime.dart::AppRuntime.new.closure#8",
@@ -202,6 +208,8 @@ class AppRuntime extends ChangeNotifier {
   late final AlbumCache albumCache;
   late final AccountService accounts;
   late final UsageLedger ledger;
+  late final AutoRewardService autoRewards;
+  late final AccountNicknames nicknames;
   late final MediaPipeline pipeline;
   late final DownloadService downloads;
   late final DownloadVerifier downloadVerifier;
@@ -214,7 +222,6 @@ class AppRuntime extends ChangeNotifier {
   );
   SystemMediaService? _systemMedia;
   AndroidBackgroundService? _androidBackground;
-  Future<bool> Function(DownloadBatch)? confirmDownload;
   Future<void> Function()? requestExit;
   bool scheduledExit = false, _closed = false;
   StreamSubscription<void>? _playerChanges;
@@ -252,12 +259,7 @@ class AppRuntime extends ChangeNotifier {
   }
 
   String? lifecycleError;
-  Timer? _rewardTimer;
   Timer? _usageTimer;
-  bool _syncingUsage = false;
-  bool _refreshingRewards = false;
-  int _rewardGeneration = 0;
-  final Map<String, Quota> _rewardChecks = {};
   int libraryRevision = 0;
 
   static void applyLogSettings(Map settings) {
@@ -302,14 +304,15 @@ class AppRuntime extends ChangeNotifier {
         rethrow;
       }
       unawaited(autoDownloads.scanAll());
-      _configureRewards();
       _usageTimer = Timer.periodic(const Duration(seconds: 30), (_) {
         AppLog.instance.trace(
           "lib/services/app_runtime.dart::AppRuntime.load.closure#1.closure#1",
         );
-        unawaited(_syncUsage());
+        unawaited(_settleUsage());
       });
-      unawaited(_syncUsage());
+      unawaited(_settleUsage());
+      _refreshRewards();
+      _refreshNicknames();
       AppLog.instance.write(AppLogLevel.info, 'runtime', 'Runtime loaded');
     });
   }
@@ -321,7 +324,6 @@ class AppRuntime extends ChangeNotifier {
 
     await anonymous.flushUrlCache();
     await accounts.load();
-    await ledger.load();
     await albumCache.load();
     await AlbumTitleStore.instance.load(
       p.join(storage.directory, 'album-titles.json'),
@@ -424,6 +426,12 @@ class AppRuntime extends ChangeNotifier {
         cleanup(() async {
           downloadVerifier.dispose();
         }),
+        cleanup(() async {
+          AppLog.instance.trace(
+            "lib/services/app_runtime.dart::AppRuntime._abortStartup.closure#nicknames",
+          );
+          nicknames.close();
+        }),
         cleanup(() {
           AppLog.instance.trace(
             "lib/services/app_runtime.dart::AppRuntime._abortStartup.closure#2",
@@ -525,8 +533,9 @@ class AppRuntime extends ChangeNotifier {
     AppLog.instance.trace("lib/services/app_runtime.dart::AppRuntime.changed");
 
     downloads.settingsChanged();
-    _configureRewards();
-    unawaited(_syncUsage());
+    unawaited(_settleUsage());
+    _refreshRewards();
+    _refreshNicknames();
     notifyListeners();
   }
 
@@ -767,7 +776,6 @@ class AppRuntime extends ChangeNotifier {
     String? accountIdentity,
     bool automatic = false,
     bool? polling,
-    bool previewBilling = true,
     Future<void>? cancelled,
     Future<void> Function()? checkpoint,
   }) async {
@@ -871,7 +879,6 @@ class AppRuntime extends ChangeNotifier {
       remaining,
       accountIdentity: identity,
       rootDirectory: root,
-      previewBilling: previewBilling,
       cancelled: cancelled,
       checkpoint: checkpoint,
       settings: {
@@ -904,7 +911,6 @@ class AppRuntime extends ChangeNotifier {
       accountIdentity:
           accountIdentity ?? accounts.primaryAccountId ?? 'anonymous',
       rootDirectory: await downloadRoot(),
-      previewBilling: false,
       settings: {
         'download': {
           ...(settings['download'] as Map? ?? const {}),
@@ -916,91 +922,6 @@ class AppRuntime extends ChangeNotifier {
         'albumTags': settings['albumTags'] ?? <String, dynamic>{},
       },
     );
-  }
-
-  bool get _automaticRewardsEnabled {
-    AppLog.instance.trace(
-      "lib/services/app_runtime.dart::AppRuntime._automaticRewardsEnabled.get",
-    );
-    return !closing &&
-        !_closed &&
-        !restoringBackup &&
-        !restoreNeedsReload &&
-        (storage.state['settings'] as Map)['autoClaim'] == true;
-  }
-
-  Future<int?> _claimForDownload(String identity, XmlyClient client) async {
-    AppLog.instance.trace(
-      "lib/services/app_runtime.dart::AppRuntime._claimForDownload",
-    );
-
-    if (!_automaticRewardsEnabled) return null;
-    final record = (storage.state['accounts'] as Map)[identity] as Map?;
-    if (record == null ||
-        record['rewardPaused'] == true ||
-        ledger.isBlocked(identity))
-      return null;
-    final checked = _rewardChecks[identity];
-    if (checked != null &&
-        DateTime.now().difference(checked.checkedAt) <
-            const Duration(minutes: 5)) {
-      var remaining = checked.remainingSeconds - ledger.debt(identity).ceil();
-      for (final receipt in ledger.receipts(identity)) {
-        if (receipt.state == DebitState.confirmed &&
-            receipt.balanceAfter != null &&
-            !receipt.createdAt.isBefore(checked.checkedAt) &&
-            receipt.balanceAfter! < remaining) {
-          remaining = receipt.balanceAfter!;
-        }
-      }
-      if (remaining >= 7200) return null;
-    }
-    return _refreshAccountRewards(identity, client);
-  }
-
-  Future<int?> _refreshAccountRewards(String identity, XmlyClient client) {
-    AppLog.instance.trace(
-      "lib/services/app_runtime.dart::AppRuntime._refreshAccountRewards",
-    );
-    return AppLog.instance.runWithErrorScope(() async {
-      AppLog.instance.trace(
-        "lib/services/app_runtime.dart::AppRuntime._refreshAccountRewards.closure#1",
-      );
-
-      final generation = _rewardGeneration;
-      bool allowed() {
-        AppLog.instance.trace(
-          "lib/services/app_runtime.dart::AppRuntime._refreshAccountRewards.closure#1.allowed",
-        );
-        return generation == _rewardGeneration && _automaticRewardsEnabled;
-      }
-
-      if (!allowed()) return null;
-      final rewards = XmlyRewards(client, automaticEnabled: true);
-      var increase = 0;
-      try {
-        final before = await client.queryQuota();
-        if (!allowed()) return null;
-        final after = await rewards.refresh(shouldContinue: allowed);
-        _rewardChecks[identity] = after;
-        increase = after.remainingSeconds - before.remainingSeconds;
-      } catch (error, stack) {
-        _recordFailure('Refreshing account rewards failed', error, stack);
-        // Claim availability must not prevent an otherwise authorized download.
-        return null;
-      }
-      if (rewards.lastError.isNotEmpty) {
-        await storage.transaction((state) {
-          AppLog.instance.trace(
-            "lib/services/app_runtime.dart::AppRuntime._refreshAccountRewards.closure#1.closure#1",
-          );
-
-          ((state['accounts'] as Map)[identity] as Map)['rewardPaused'] = true;
-        });
-        if (!closing && !_closed) notifyListeners();
-      }
-      return increase > 0 ? increase : null;
-    });
   }
 
   void _checkAutomaticAccount(String identity) {
@@ -1015,6 +936,33 @@ class AppRuntime extends ChangeNotifier {
         accounts.admissionPaused ||
         !accounts.accountIds.contains(identity)) {
       throw const XmlyException('missing_account', '请先登录原账号');
+    }
+  }
+
+  Future<void> _prepareAccountChange(String identity) async {
+    AppLog.instance.trace(
+      "lib/services/app_runtime.dart::AppRuntime._prepareAccountChange",
+    );
+    autoDownloads.suspend();
+    try {
+      if (player.playbackIdentity == identity) {
+        await player.quiesce();
+      }
+      for (final job in downloads.albumJobs) {
+        if (job.accountIdentity == identity &&
+            (job.state == 'queued' || job.state == 'running')) {
+          await downloads.pauseAlbum(job.id);
+        }
+      }
+      for (final task in downloads.tasks) {
+        if (task.accountIdentity == identity && task.active) {
+          await downloads.pause(task.id);
+        }
+      }
+    } finally {
+      if (!closing && !restoringBackup && !restoreNeedsReload) {
+        autoDownloads.resume();
+      }
     }
   }
 
@@ -1213,10 +1161,8 @@ class AppRuntime extends ChangeNotifier {
     if (writeBackup == null) _restoreNeedsReload = true;
     lifecycleError = null;
     autoDownloads.suspend();
-    _rewardChecks.clear();
     final future = _restoreBackup(writeBackup);
     _restoreWork = future;
-    _configureRewards();
     notifyListeners();
     return future;
   }
@@ -1247,7 +1193,6 @@ class AppRuntime extends ChangeNotifier {
               return MapEntry(task.id, task.state);
             }),
           );
-        await ledger.load();
         await player.reload();
         _restoreNeedsReload = false;
         lifecycleError = null;
@@ -1270,111 +1215,87 @@ class AppRuntime extends ChangeNotifier {
     });
   }
 
-  void _configureRewards() {
+  Future<void> _settleUsage() async {
     AppLog.instance.trace(
-      "lib/services/app_runtime.dart::AppRuntime._configureRewards",
+      "lib/services/app_runtime.dart::AppRuntime._settleUsage",
     );
-
-    final enabled = _automaticRewardsEnabled;
-    if (!enabled) {
-      // Re-enabling starts a new run; an in-flight old run stays cancelled.
-      _rewardGeneration++;
-      _rewardTimer?.cancel();
-      _rewardTimer = null;
-    } else {
-      _rewardTimer ??= Timer.periodic(const Duration(minutes: 5), (_) {
-        AppLog.instance.trace(
-          "lib/services/app_runtime.dart::AppRuntime._configureRewards.closure#1",
+    for (final identity in accounts.accountIds.toList()) {
+      try {
+        await ledger.settle(identity);
+      } catch (error, stack) {
+        AppLog.instance.write(
+          AppLogLevel.warning,
+          'runtime',
+          'Settling account usage failed',
+          error: error,
+          stackTrace: stack,
+          promptUser: false,
+          localOnly: true,
         );
-        unawaited(_refreshRewards());
-      });
+      }
     }
   }
 
-  Future<void> _refreshRewards() {
+  /// 回到前台时补一次检查：当天已覆盖或已完成时不会产生任何请求。
+  void onResumed() {
+    AppLog.instance.trace(
+      "lib/services/app_runtime.dart::AppRuntime.onResumed",
+    );
+    unawaited(downloadVerifier.onAppResumed());
+    unawaited(_settleUsage());
+    _refreshRewards();
+    _refreshNicknames();
+  }
+
+  void _nicknamesChanged() {
+    AppLog.instance.trace(
+      "lib/services/app_runtime.dart::AppRuntime._nicknamesChanged",
+    );
+    if (closing || _closed) return;
+    notifyListeners();
+  }
+
+  void _refreshNicknames() {
+    AppLog.instance.trace(
+      "lib/services/app_runtime.dart::AppRuntime._refreshNicknames",
+    );
+    if (closing ||
+        _closed ||
+        restoringBackup ||
+        restoreNeedsReload ||
+        accounts.admissionPaused) {
+      return;
+    }
+    unawaited(nicknames.refresh());
+  }
+
+  RewardAccount? _rewardAccount(String identity) {
+    AppLog.instance.trace(
+      "lib/services/app_runtime.dart::AppRuntime._rewardAccount",
+    );
+    try {
+      final client = accounts.clientFor(identity);
+      if (client.identity != identity || !client.accountAvailable) return null;
+      final rewards = XmlyRewards(client);
+      return RewardAccount(query: client.queryQuota, claim: rewards.claimOnce);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  void _refreshRewards() {
     AppLog.instance.trace(
       "lib/services/app_runtime.dart::AppRuntime._refreshRewards",
     );
-    return AppLog.instance.runWithErrorScope(() async {
-      AppLog.instance.trace(
-        "lib/services/app_runtime.dart::AppRuntime._refreshRewards.closure#1",
-      );
-
-      if (_refreshingRewards || !_automaticRewardsEnabled) return;
-      final generation = _rewardGeneration;
-      bool allowed() {
-        AppLog.instance.trace(
-          "lib/services/app_runtime.dart::AppRuntime._refreshRewards.closure#1.allowed",
-        );
-        return generation == _rewardGeneration && _automaticRewardsEnabled;
-      }
-
-      _refreshingRewards = true;
-      try {
-        for (final identity in accounts.accountIds.toList()) {
-          if (!allowed()) break;
-          final record = (storage.state['accounts'] as Map)[identity] as Map;
-          if (record['rewardPaused'] == true) continue;
-          try {
-            await accounts.runWithAccount(identity, (client) async {
-              AppLog.instance.trace(
-                "lib/services/app_runtime.dart::AppRuntime._refreshRewards.closure#1.closure#1",
-              );
-
-              if (!allowed()) return;
-              await _refreshAccountRewards(identity, client);
-            });
-          } catch (error, stack) {
-            _recordFailure('Refreshing account rewards failed', error, stack);
-            // A failed account refresh never triggers account rotation or replay.
-          }
-        }
-      } finally {
-        _refreshingRewards = false;
-      }
-    });
-  }
-
-  Future<void> _syncUsage() async {
-    AppLog.instance.trace(
-      "lib/services/app_runtime.dart::AppRuntime._syncUsage",
-    );
-    if (_syncingUsage ||
-        closing ||
+    if (closing ||
         _closed ||
-        accounts.admissionPaused ||
         restoringBackup ||
-        restoreNeedsReload)
+        restoreNeedsReload ||
+        accounts.admissionPaused ||
+        !autoRewards.enabled) {
       return;
-    _syncingUsage = true;
-    final previous = storage.state['accounts'];
-    try {
-      for (final identity in accounts.accountIds.toList()) {
-        if (closing ||
-            _closed ||
-            accounts.admissionPaused ||
-            restoringBackup ||
-            restoreNeedsReload)
-          break;
-        try {
-          if (!ledger.hasDeferredUsage(identity)) continue;
-          await accounts.runWithAccount(identity, (_) {
-            AppLog.instance.trace(
-              "lib/services/app_runtime.dart::AppRuntime._syncUsage.closure#1",
-            );
-            return ledger.synchronize(identity);
-          });
-        } catch (_) {
-          // Preserve each original account's journal until it can synchronize.
-        }
-      }
-    } finally {
-      _syncingUsage = false;
-      if (!closing &&
-          !_closed &&
-          !identical(previous, storage.state['accounts']))
-        notifyListeners();
     }
+    unawaited(autoRewards.refresh());
   }
 
   Future<void> _quiesceForRestore() async {
@@ -1494,10 +1415,9 @@ class AppRuntime extends ChangeNotifier {
       _closeRunning = true;
       closing = true;
       lifecycleError = null;
-      _rewardGeneration++;
       autoDownloads.suspend();
-      _rewardTimer?.cancel();
-      _rewardTimer = null;
+      autoRewards.close();
+      nicknames.close();
       _usageTimer?.cancel();
       _usageTimer = null;
       notifyListeners();
@@ -1598,7 +1518,6 @@ class AppRuntime extends ChangeNotifier {
         if (!exitOnly) {
           closing = false;
           if (!restoreNeedsReload) autoDownloads.resume();
-          _configureRewards();
         }
         notifyListeners();
         return false;

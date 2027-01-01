@@ -66,6 +66,20 @@ class XmlyClient {
     _quota = null;
   }
 
+  /// 最近一次确认的余额；领取响应若直接给出余额，可据此构造并写回缓存。
+  Quota? get cachedQuota {
+    AppLog.instance.trace(
+      "lib/api/xmly_client.dart::XmlyClient.cachedQuota.get",
+    );
+    return _quota;
+  }
+
+  void adoptQuota(Quota quota) {
+    AppLog.instance.trace("lib/api/xmly_client.dart::XmlyClient.adoptQuota");
+
+    _quota = quota;
+  }
+
   XmlyClient({
     this.credentials,
     Dio? dio,

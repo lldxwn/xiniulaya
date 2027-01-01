@@ -8,6 +8,7 @@ import '../common/widgets/logged_network_image.dart';
 import '../api/xmly_experience.dart';
 import '../api/xmly_client.dart';
 import '../api/xmly_history.dart';
+import '../common/account_label.dart';
 import '../common/theme.dart';
 import '../common/widgets/adaptive_text.dart';
 import '../common/widgets/app_empty_state.dart';
@@ -489,11 +490,7 @@ class _ListeningPageState extends State<ListeningPage>
       "lib/pages/listening_page.dart::_ListeningPageState._accountLabel",
     );
 
-    if (identity == 'anonymous') return '本地';
-    final record =
-        (_runtime.storage.state['accounts'] as Map)[identity] as Map?;
-    final uid = _sources[identity]?.client.credentials?.uid ?? record?['uid'];
-    return uid == null ? '原账号' : '账号 $uid';
+    return accountLabel(_runtime.storage, identity);
   }
 
   List<_ListeningAccount> _owners(int section, String id) {
@@ -2247,23 +2244,28 @@ class _ListeningPageState extends State<ListeningPage>
                 "lib/pages/listening_page.dart::_ListeningPageState._historyTab.closure#2.closure#1.closure#1",
               );
 
-              final historyProgress = (
-                position: row.position,
-                updatedAt: row.updatedAt,
-                fromCloud: true,
-              );
+              // 只有当前播放账号自己的历史进度才能作为续播位置；其他账号的
+              // 历史记录只用于展示，不能把它们的进度带到当前账号。
+              final owner = _runtime.player.libraryIdentity;
+              final historyProgress = row.identity == owner
+                  ? (
+                      position: row.position,
+                      updatedAt: row.updatedAt,
+                      fromCloud: true,
+                    )
+                  : null;
               return row.track.albumId.isEmpty
                   ? _runtime.player.playTrack(
                       row.track,
                       historyProgress: historyProgress,
-                      accountIdentity: row.identity,
+                      accountIdentity: owner,
                     )
                   : _runtime.player.playAlbum(
                       row.track.albumId,
                       row.track.id,
                       track: row.track,
                       historyProgress: historyProgress,
-                      accountIdentity: row.identity,
+                      accountIdentity: owner,
                     );
             });
           },
@@ -2404,11 +2406,11 @@ class _ListeningPageState extends State<ListeningPage>
           const SizedBox(width: 6),
           _Tagx(text: '专辑 $albums'),
           const Spacer(),
-          if (_signedIn)
+          if (_signedIn && _runtime.accounts.primaryAccountId != null)
             Row(
               children: [
                 Text(
-                  '主账号 ${_accountLabel(_currentKey)}',
+                  '主账号 ${_accountLabel(_runtime.accounts.primaryAccountId!)}',
                   style: TextStyle(
                     fontSize: 9.5,
                     height: 1.2,

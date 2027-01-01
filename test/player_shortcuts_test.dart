@@ -54,7 +54,7 @@ void main() {
     }
     expect(
       PlayerQuickAction.values.map((action) => action.label),
-      containsAll(['文稿', '评论', '片头片尾', '播放设置', '查看专辑', '查看主播']),
+      containsAll(['评论', '片头片尾', '播放设置', '查看专辑', '查看主播']),
     );
   }, timeout: const Timeout(Duration(seconds: 30)));
 
@@ -69,7 +69,7 @@ void main() {
           settings['appearance'] as Map? ?? const {},
         );
         appearance['playerShortcuts'] = [
-          'manuscript',
+          'album',
           'comments',
           'segments',
           'settings',
@@ -77,7 +77,7 @@ void main() {
         settings['appearance'] = appearance;
       });
       expect(playerQuickActions(runtime), const [
-        PlayerQuickAction.manuscript,
+        PlayerQuickAction.album,
         PlayerQuickAction.comments,
         PlayerQuickAction.segments,
         PlayerQuickAction.settings,
@@ -113,7 +113,7 @@ void main() {
         PlayerQuickAction.bookmark,
         PlayerQuickAction.like,
         PlayerQuickAction.queue,
-        PlayerQuickAction.manuscript,
+        PlayerQuickAction.comments,
       ]);
     } finally {
       await storage.close();

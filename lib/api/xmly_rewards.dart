@@ -11,21 +11,78 @@ import 'xmly_client.dart';
 import 'xmly_crypto.dart';
 import "../services/app_log.dart";
 
+/// 一次领取请求的结果。失败不抛出，由调用方决定是否重试。
+class RewardOutcome {
+  const RewardOutcome({
+    this.quota,
+    this.grantedSeconds,
+    this.errorCode,
+    this.serverCode,
+    this.serverMessage,
+    this.uncertain = false,
+    this.authFailed = false,
+  });
+
+  /// 最新余额：来自领取响应直接给出的字段，或“领取前余额 + 本次发放时长”。
+  final Quota? quota;
+
+  /// 本次发放的听时秒数（响应给出时）。
+  final int? grantedSeconds;
+
+  /// 非空表示请求未成功；服务端明确拒绝或传输不确定。
+  final String? errorCode;
+
+  /// 服务端业务码（如 10054 会员状态不匹配、10003 参数校验/当日档位已用完）。
+  final String? serverCode;
+
+  /// 服务端附带的提示文案（仅用于日志与识别，不直接展示给用户）。
+  final String? serverMessage;
+
+  /// 超时/网络等无法确认是否已到账的情况，重发前应先核对余额。
+  final bool uncertain;
+
+  /// 登录态已失效，重试没有意义。
+  final bool authFailed;
+  bool get ok => errorCode == null;
+
+  /// 该账号为会员，不支持领取听时。
+  bool get membershipMismatch => serverCode == '10054';
+
+  /// 当日档位已领完或请求参数被拒绝；重试没有意义。
+  bool get dailyLimitReached => serverCode == '10003';
+
+  /// 服务端明确拒绝、当天不再重试。
+  bool get rejectedForToday => membershipMismatch || dailyLimitReached;
+}
+
+/// Manual listening-time claim. Every failure is local-only and returns null.
 class XmlyRewards {
-  XmlyRewards(
-    this.client, {
-    this.automaticEnabled = false,
-    DateTime Function()? clock,
-  }) : _clock = clock ?? DateTime.now {
+  XmlyRewards(this.client, {DateTime Function()? clock})
+    : _clock = clock ?? DateTime.now {
     AppLog.instance.trace("lib/api/xmly_rewards.dart::XmlyRewards.new");
   }
   final XmlyClient client;
   final DateTime Function() _clock;
   final _lock = Lock();
-  bool automaticEnabled;
-  String lastError = '';
   static const _salt = '0ab3443b71834b33be675af744d76ef0aaa74cd2b60c4b67';
   static const _path = '/lite-earn/ting/welfare/';
+
+  // 领取响应若直接携带余额或本次发放时长，可省去领取后的 config 查询。
+  // 仅在字段名含义明确时采用，其余情况回退到 queryQuota。
+  static const _balanceFields = [
+    'availableListenDuration',
+    'remainDuration',
+    'remainingDuration',
+    'availableDuration',
+    'surplusDuration',
+    'leftDuration',
+  ];
+  static const _grantedFields = [
+    'rewardDuration',
+    'grantedDuration',
+    'gainDuration',
+    'awardDuration',
+  ];
 
   String _uid() {
     AppLog.instance.trace("lib/api/xmly_rewards.dart::XmlyRewards._uid");
@@ -48,68 +105,43 @@ class XmlyRewards {
       throw XmlyException('invalid_response', '福利响应缺少明确结果');
     }
     if (data['success'] != true) {
+      final rawCode = data['code'] ?? data['errCode'] ?? data['errorCode'];
+      final serverCode = rawCode is int
+          ? '$rawCode'
+          : rawCode is String
+          ? rawCode.trim()
+          : null;
+      final rawMessage = data['toast'] ?? data['msg'] ?? data['message'];
+      final serverMessage = rawMessage is String ? rawMessage.trim() : null;
       throw XmlyException(
         'reward_rejected',
-        '福利请求未成功，请在官方 App 检查',
+        serverMessage != null && serverMessage.isNotEmpty
+            ? serverMessage
+            : '福利请求未成功，请在官方 App 检查',
         definitive: true,
+        diagnostics: {
+          if (serverCode != null && serverCode.isNotEmpty)
+            'serverCode': serverCode,
+          if (serverMessage != null && serverMessage.isNotEmpty)
+            'serverMessage': serverMessage,
+        },
       );
     }
     return data;
   }
 
-  Future<Map<String, dynamic>> tasks() async {
-    AppLog.instance.trace("lib/api/xmly_rewards.dart::XmlyRewards.tasks");
-
-    _uid();
-    final response = await client.request(
-      'GET',
-      XmlyClient.welfare,
-      '${_path}queryVipDurationTask/ts-${_clock().millisecondsSinceEpoch}',
-    );
-    return {'data': _result(response)};
-  }
-
-  Map<String, dynamic> _payload(Map<String, dynamic> value) {
+  Map<String, dynamic> _payload() {
     AppLog.instance.trace("lib/api/xmly_rewards.dart::XmlyRewards._payload");
 
-    final fields = <String, dynamic>{};
-    for (final key in [
-      'adId',
-      'adResponseId',
-      'isUnisdk',
-      'ecpm',
-      'verifyStr',
-      'isSecondPhaseCompleted',
-      'sourceName',
-    ]) {
-      if (value.containsKey(key) &&
-          (key == 'sourceName' || value[key] != null) &&
-          (key != 'verifyStr' ||
-              (value[key] != null &&
-                  value[key] != '' &&
-                  value[key] != false))) {
-        final item = value[key];
-        if (item != null && item is! String && item is! num && item is! bool) {
-          throw ArgumentError('福利请求字段格式无效');
-        }
-        if (item is String && item.length > 8192)
-          throw ArgumentError('福利请求字段过长');
-        if (item is num && !item.isFinite) throw ArgumentError('福利请求字段格式无效');
-        fields[key] = item;
-      }
-    }
     final uid = _uid();
     final request = const Uuid().v4();
     final timestamp = _clock().millisecondsSinceEpoch;
-    final parts = [request, uid, '$timestamp'];
-    if (fields['isSecondPhaseCompleted'] != null) {
-      parts.add('${fields['isSecondPhaseCompleted']}');
-    }
     final signature = md5
-        .convert(utf8.encode('${parts.join('&')}&$_salt'))
+        .convert(
+          utf8.encode('${[request, uid, '$timestamp'].join('&')}&$_salt'),
+        )
         .toString();
     return {
-      ...fields,
       'requestId': request,
       'uid': int.parse(uid),
       'ts': timestamp,
@@ -121,25 +153,146 @@ class XmlyRewards {
     };
   }
 
-  Future<Map<String, dynamic>> claim(Map<String, dynamic> value) {
+  static int? _readInt(Map<String, dynamic> data, List<String> fields) {
+    AppLog.instance.trace("lib/api/xmly_rewards.dart::XmlyRewards._readInt");
+
+    for (final field in fields) {
+      final value = data[field];
+      if (value is int && value >= 0) return value;
+      if (value is String) {
+        final parsed = int.tryParse(value);
+        if (parsed != null && parsed >= 0) return parsed;
+      }
+    }
+    return null;
+  }
+
+  /// 返回余额，或 null（失败或响应无法确认余额时静默）。
+  Future<Quota?> claim() {
     AppLog.instance.trace("lib/api/xmly_rewards.dart::XmlyRewards.claim");
-    return _lock.synchronized(() {
+    return AppLog.instance.runWithErrorScope(() async {
       AppLog.instance.trace(
         "lib/api/xmly_rewards.dart::XmlyRewards.claim.closure#1",
       );
-      return client.withBalanceChange(() {
-        AppLog.instance.trace(
-          "lib/api/xmly_rewards.dart::XmlyRewards.claim.closure#1.closure#1",
-        );
-        return _claim(value);
-      });
-    });
+
+      try {
+        return await _lock.synchronized(() async {
+          AppLog.instance.trace(
+            "lib/api/xmly_rewards.dart::XmlyRewards.claim.closure#1.closure#1",
+          );
+
+          final outcome = await _attempt();
+          if (!outcome.ok) return null;
+          if (outcome.quota != null) return outcome.quota;
+          return await client.queryQuota();
+        });
+      } catch (_) {
+        return null;
+      }
+    }, localOnly: true);
   }
 
-  Future<Map<String, dynamic>> _claim(Map<String, dynamic> value) async {
+  /// 领取一次并返回明细；不自动补查余额，调用方可按需查询。
+  Future<RewardOutcome> claimOnce({int? beforeSeconds}) {
+    AppLog.instance.trace("lib/api/xmly_rewards.dart::XmlyRewards.claimOnce");
+    return AppLog.instance.runWithErrorScope(() async {
+      AppLog.instance.trace(
+        "lib/api/xmly_rewards.dart::XmlyRewards.claimOnce.closure#1",
+      );
+
+      try {
+        return await _lock.synchronized(() {
+          AppLog.instance.trace(
+            "lib/api/xmly_rewards.dart::XmlyRewards.claimOnce.closure#1.closure#1",
+          );
+          return _attempt(beforeSeconds: beforeSeconds);
+        });
+      } catch (_) {
+        return const RewardOutcome(errorCode: 'unknown', uncertain: true);
+      }
+    }, localOnly: true);
+  }
+
+  Future<RewardOutcome> _attempt({int? beforeSeconds}) async {
+    AppLog.instance.trace("lib/api/xmly_rewards.dart::XmlyRewards._attempt");
+
+    final previous = client.cachedQuota;
+    try {
+      late Map<String, dynamic> data;
+      await client.withBalanceChange(() async {
+        AppLog.instance.trace(
+          "lib/api/xmly_rewards.dart::XmlyRewards._attempt.closure#1",
+        );
+        data = await _claim();
+      });
+      final balance = _readInt(data, _balanceFields);
+      final granted = _readInt(data, _grantedFields);
+      AppLog.instance.write(
+        AppLogLevel.info,
+        'reward',
+        'Claim response decoded',
+        data: {
+          'fields': data.keys.join(','),
+          'balance': balance,
+          'granted': granted,
+        },
+        localOnly: true,
+        promptUser: false,
+      );
+      Quota? quota;
+      if (balance != null) {
+        // 未确认过设备状态时不能伪造 newDevice，交给调用方走一次查询。
+        if (previous != null) {
+          quota = Quota(
+            remainingSeconds: balance,
+            newDevice: previous.newDevice,
+            checkedAt: _clock(),
+          );
+          client.adoptQuota(quota);
+        }
+      } else if (granted != null && beforeSeconds != null && previous != null) {
+        quota = Quota(
+          remainingSeconds: beforeSeconds + granted,
+          newDevice: previous.newDevice,
+          checkedAt: _clock(),
+        );
+        client.adoptQuota(quota);
+      }
+      return RewardOutcome(quota: quota, grantedSeconds: granted);
+    } on XmlyException catch (error) {
+      AppLog.instance.trace(
+        "lib/api/xmly_rewards.dart::XmlyRewards._attempt.catch#1",
+      );
+      final diagnostics = error.diagnostics;
+      final serverCode = diagnostics?['serverCode'];
+      final serverMessage = diagnostics?['serverMessage'];
+      return RewardOutcome(
+        errorCode: error.code,
+        serverCode: serverCode is String ? serverCode : null,
+        serverMessage: serverMessage is String ? serverMessage : null,
+        uncertain:
+            !error.definitive &&
+            const {
+              'uncertain',
+              'network',
+              'timeout',
+              'invalid_response',
+            }.contains(error.code),
+        authFailed: const {
+          'login_expired',
+          'login_required',
+          'auth_required',
+        }.contains(error.code),
+      );
+    } catch (_) {
+      return const RewardOutcome(errorCode: 'unknown', uncertain: true);
+    }
+  }
+
+  Future<Map<String, dynamic>> _claim() async {
     AppLog.instance.trace("lib/api/xmly_rewards.dart::XmlyRewards._claim");
 
-    final payload = _payload(value);
+    final payload = _payload();
     client.invalidateQuota();
     // Empty business fields are accepted by the original official protocol;
     // generated identity/signature/ticket are still mandatory. Never replay POST.
@@ -149,63 +302,6 @@ class XmlyRewards {
       '${_path}rewardDuration/ts-${payload['ts']}',
       data: payload,
     );
-    return {'data': _result(response)};
-  }
-
-  /// Automatic issuance is opt-in. Read-only quota/login/resolve never invoke it.
-  /// An error returns the last verified balance, and never retries that claim.
-  Future<Quota> refresh({bool Function()? shouldContinue}) {
-    AppLog.instance.trace("lib/api/xmly_rewards.dart::XmlyRewards.refresh");
-    return _lock.synchronized(() async {
-      AppLog.instance.trace(
-        "lib/api/xmly_rewards.dart::XmlyRewards.refresh.closure#1",
-      );
-
-      bool allowed() {
-        AppLog.instance.trace(
-          "lib/api/xmly_rewards.dart::XmlyRewards.refresh.closure#1.allowed",
-        );
-        return automaticEnabled && (shouldContinue?.call() ?? true);
-      }
-
-      var quota = await client.queryQuota();
-      lastError = '';
-      if (!allowed() || quota.remainingSeconds >= 7200) return quota;
-      final identity = client.cacheIdentity;
-      // ponytail: cap each explicit refresh at 64 successful claims; require a
-      // later refresh rather than letting a pathological 1-second reward loop run.
-      for (
-        var count = 0;
-        count < 64 && allowed() && quota.remainingSeconds < 14400;
-        count++
-      ) {
-        if (identity != client.cacheIdentity || !client.accountAvailable) break;
-        final previous = quota.remainingSeconds;
-        try {
-          final claimed = await client.withBalanceChange(() async {
-            AppLog.instance.trace(
-              "lib/api/xmly_rewards.dart::XmlyRewards.refresh.closure#1.closure#1",
-            );
-
-            // Consent may be revoked while a debit holds the balance lock.
-            if (!allowed() ||
-                identity != client.cacheIdentity ||
-                !client.accountAvailable)
-              return false;
-            await _claim({});
-            return true;
-          });
-          if (!claimed) break;
-          if (identity != client.cacheIdentity || !client.accountAvailable)
-            break;
-          quota = await client.queryQuota();
-        } on Exception {
-          lastError = '领取听时未完成，已停止自动领取';
-          break;
-        }
-        if (quota.remainingSeconds <= previous) break;
-      }
-      return quota;
-    });
+    return _result(response);
   }
 }

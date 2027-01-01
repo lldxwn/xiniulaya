@@ -132,9 +132,6 @@ class _BackupPageState extends State<BackupPage> {
                   'paused',
                   'closed',
                   'not_loaded',
-                  'quota_invalid',
-                  'unsettled',
-                  'usage_uncertain',
                   'archive_invalid',
                 }.contains(error.code)) ||
             (error is XmlyException &&
@@ -143,10 +140,6 @@ class _BackupPageState extends State<BackupPage> {
                   'login_required',
                   'login_expired',
                   'auth_required',
-                  'confirmation_required',
-                  'confirmation_changed',
-                  'insufficient_quota',
-                  'usage_uncertain',
                   'request_cancelled',
                   'client_closed',
                 }.contains(error.code));

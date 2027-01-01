@@ -388,6 +388,12 @@ class _PlayerPanelState extends State<PlayerPanel> {
   bool _configuredManuscript = true;
   bool _changingPaneLayout = false;
   int _selectedPage = 0;
+  bool _wasLandscape = false;
+  bool _landscapeChromeVisible = false;
+  Timer? _chromeHideTimer;
+  double _manuscriptFontSize = kDefaultManuscriptFontSize;
+  bool _fontPanelOpen = false;
+  Timer? _fontSaveTimer;
   final _keyboardFocus = FocusNode(
     debugLabel: 'Player shortcuts',
     skipTraversal: true,
@@ -397,9 +403,6 @@ class _PlayerPanelState extends State<PlayerPanel> {
   int? _dragEpoch;
   String? _error;
 
-  /// Where a horizontal cover drag started; the left 24dp is reserved for the
-  /// system back gesture and must not switch episodes.
-  double? _coverDragStart;
   XmlyClient? _favoriteClient;
   String? _favoriteKey, _favoriteTrackId, _favoriteError;
   bool? _favorite;
@@ -436,6 +439,50 @@ class _PlayerPanelState extends State<PlayerPanel> {
     return widget.navigatorKey?.currentState ?? Navigator.of(context);
   }
 
+  void _readManuscriptFontSize() {
+    final settings = _runtime.storage.state['settings'];
+    final appearance = settings is Map ? settings['appearance'] : null;
+    final stored = appearance is Map ? appearance['manuscriptFontSize'] : null;
+    if (stored is num) {
+      final index = manuscriptFontLevelIndex(
+        stored.toDouble().clamp(kMinManuscriptFontSize, kMaxManuscriptFontSize),
+      );
+      _manuscriptFontSize = kManuscriptFontLevels[index].size;
+    }
+  }
+
+  void _setManuscriptFontSize(double value) {
+    final next = value.clamp(kMinManuscriptFontSize, kMaxManuscriptFontSize);
+    if (next == _manuscriptFontSize) return;
+    setState(() => _manuscriptFontSize = next);
+    _fontSaveTimer?.cancel();
+    _fontSaveTimer = Timer(const Duration(milliseconds: 350), _saveFontSize);
+  }
+
+  Future<void> _saveFontSize({bool notify = true}) async {
+    _fontSaveTimer?.cancel();
+    _fontSaveTimer = null;
+    try {
+      await _runtime.storage.transaction((state) {
+        final settings = state['settings'] as Map;
+        final appearance = Map<String, dynamic>.from(
+          settings['appearance'] as Map? ?? const {},
+        );
+        appearance['manuscriptFontSize'] = _manuscriptFontSize;
+        settings['appearance'] = appearance;
+      });
+      if (notify) _runtime.changed();
+    } catch (error, stack) {
+      AppLog.instance.write(
+        AppLogLevel.error,
+        'settings',
+        'Saving manuscript font size failed',
+        error: error,
+        stackTrace: stack,
+      );
+    }
+  }
+
   void _progressChanged(void _) {
     AppLog.instance.trace(
       'lib/pages/player_panel.dart::_PlayerPanelState._progressChanged',
@@ -456,6 +503,7 @@ class _PlayerPanelState extends State<PlayerPanel> {
     );
 
     super.initState();
+    _readManuscriptFontSize();
     _progressChanges = _runtime.player.progressChanges.listen(_progressChanged);
     _runtime.addListener(_favoriteContextChanged);
     _runtime.addListener(_likeContextChanged);
@@ -475,6 +523,57 @@ class _PlayerPanelState extends State<PlayerPanel> {
   void didChangeDependencies() {
     super.didChangeDependencies();
     _syncSystemUi();
+    final landscape =
+        MediaQuery.orientationOf(context) == Orientation.landscape;
+    if (landscape != _wasLandscape) {
+      _wasLandscape = landscape;
+      _chromeHideTimer?.cancel();
+      _chromeHideTimer = null;
+      _landscapeChromeVisible = false;
+      // 旋转后确保分页控制器仍停在当前标签对应的页面，避免页码与标签脱节。
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted ||
+            _paneCount != 1 ||
+            _changingPaneLayout ||
+            !_pages.hasClients) {
+          return;
+        }
+        final index = _pageOrder.indexOf(_selectedPage);
+        if (index < 0) return;
+        final current = _pages.page?.round();
+        if (current != index) _pages.jumpToPage(index);
+      });
+    }
+  }
+
+  /// 横屏时顶部切换栏默认隐藏，点击画面显示，几秒后自动收起。
+  void _toggleLandscapeChrome() {
+    if (!widget.expanded) return;
+    if (_landscapeChromeVisible) {
+      _hideLandscapeChrome();
+      return;
+    }
+    _showLandscapeChrome();
+  }
+
+  void _showLandscapeChrome() {
+    if (!mounted) return;
+    if (!_landscapeChromeVisible) {
+      setState(() => _landscapeChromeVisible = true);
+    }
+    _chromeHideTimer?.cancel();
+    _chromeHideTimer = Timer(const Duration(seconds: 3), () {
+      if (!mounted) return;
+      setState(() => _landscapeChromeVisible = false);
+    });
+  }
+
+  void _hideLandscapeChrome() {
+    _chromeHideTimer?.cancel();
+    _chromeHideTimer = null;
+    if (_landscapeChromeVisible && mounted) {
+      setState(() => _landscapeChromeVisible = false);
+    }
   }
 
   void _syncSystemUi() {
@@ -520,6 +619,7 @@ class _PlayerPanelState extends State<PlayerPanel> {
       _runtime.addListener(_creatorContextChanged);
       _dragPosition = null;
       _dragEpoch = null;
+      _readManuscriptFontSize();
     }
     if (widget.expanded &&
         (oldWidget.runtime != _runtime || !oldWidget.expanded)) {
@@ -542,6 +642,14 @@ class _PlayerPanelState extends State<PlayerPanel> {
     );
     // 离开播放页时把提示条一起带走，避免它挂在首页上不消失。
     AppToast.hide();
+    if (_fontSaveTimer?.isActive ?? false) {
+      _fontSaveTimer!.cancel();
+      _fontSaveTimer = null;
+      unawaited(_saveFontSize(notify: false));
+    }
+    _fontSaveTimer?.cancel();
+    _chromeHideTimer?.cancel();
+    _chromeHideTimer = null;
 
     unawaited(_progressChanges?.cancel());
     _runtime.removeListener(_favoriteContextChanged);
@@ -874,6 +982,7 @@ class _PlayerPanelState extends State<PlayerPanel> {
       );
       _selectedPage = page;
     });
+    if (_landscapeChromeVisible) _showLandscapeChrome();
     if (_paneCount == 1 && _pages.hasClients && !_changingPaneLayout) {
       final index = _pageOrder.indexOf(page);
       if (MediaQuery.disableAnimationsOf(context)) {
@@ -1012,6 +1121,10 @@ class _PlayerPanelState extends State<PlayerPanel> {
       );
       _selectedPage = order[index];
     });
+    if (widget.expanded &&
+        MediaQuery.orientationOf(context) == Orientation.landscape) {
+      _showLandscapeChrome();
+    }
   }
 
   Widget _manuscriptPage(Track? track) {
@@ -1019,17 +1132,29 @@ class _PlayerPanelState extends State<PlayerPanel> {
       'lib/pages/player_panel.dart::_PlayerPanelState._manuscriptPage',
     );
     if (track == null) return const Center(child: Text('尚未选择声音'));
+    final palette = AppPalette.of(context);
+    final artist = _trackArtist(track);
+    final album = track.album.trim();
+    final subtitle = [
+      artist,
+      album,
+    ].where((part) => part.isNotEmpty).join(' · ');
+    final Widget body;
     if (_manuscriptLoading) {
-      return const Center(child: CircularProgressIndicator());
-    }
-    if (_manuscriptError != null) {
-      return Center(
+      body = const Center(child: CircularProgressIndicator());
+    } else if (_manuscriptError != null) {
+      body = Center(
         child: SingleChildScrollView(
           padding: const EdgeInsets.all(16),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text(_manuscriptError!, textAlign: TextAlign.center),
+              Text(
+                _manuscriptError!,
+                textAlign: TextAlign.center,
+                style: TextStyle(color: palette.textSecondary, height: 1.5),
+              ),
+              const SizedBox(height: 8),
               PlaybackActionButton(
                 onPressed: () {
                   AppLog.instance.trace(
@@ -1044,51 +1169,424 @@ class _PlayerPanelState extends State<PlayerPanel> {
           ),
         ),
       );
-    }
-    if (_manuscript == null) {
-      return const Center(child: Text('此声音暂无文稿'));
-    }
-    final manuscript = _manuscript!;
-    final player = _runtime.player;
-    final epoch = player.playbackEpoch;
-    final readerKey = ValueKey((
-      _manuscriptClient,
-      _manuscriptKey,
-      _manuscriptTrackId,
-    ));
-    return Center(
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 900),
-        child: manuscript.segments.isEmpty
-            ? ManuscriptReader(
-                key: readerKey,
-                manuscript: manuscript.content,
-                showTitle: false,
-              )
-            : TimedManuscriptReader(
-                key: readerKey,
-                manuscript: manuscript,
-                position: (player.position * 1000).round(),
-                onSeek: _busy
-                    ? null
-                    : (milliseconds) {
-                        AppLog.instance.trace(
-                          'lib/pages/player_panel.dart::_PlayerPanelState._manuscriptPage.closure#2',
-                        );
-                        if (player.current?.id != track.id) return;
-                        unawaited(
-                          _act(() {
-                            AppLog.instance.trace(
-                              'lib/pages/player_panel.dart::_PlayerPanelState._manuscriptPage.closure#2.closure#1',
-                            );
-                            return player.seek(
-                              milliseconds / 1000,
-                              expectedEpoch: epoch,
-                            );
-                          }),
-                        );
-                      },
+    } else if (_manuscript == null) {
+      body = Center(
+        child: Text('此声音暂无文稿', style: TextStyle(color: palette.textFaint)),
+      );
+    } else {
+      final manuscript = _manuscript!;
+      final player = _runtime.player;
+      final epoch = player.playbackEpoch;
+      final readerKey = ValueKey((
+        _manuscriptClient,
+        _manuscriptKey,
+        _manuscriptTrackId,
+      ));
+      body = manuscript.segments.isEmpty
+          ? Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 900),
+                child: ManuscriptReader(
+                  key: readerKey,
+                  manuscript: manuscript.content,
+                  showTitle: false,
+                ),
               ),
+            )
+          : TimedManuscriptReader(
+              key: readerKey,
+              manuscript: manuscript,
+              position: (player.position * 1000).round(),
+              fontSize: _manuscriptFontSize,
+              onSeek: _busy
+                  ? null
+                  : (milliseconds) {
+                      AppLog.instance.trace(
+                        'lib/pages/player_panel.dart::_PlayerPanelState._manuscriptPage.closure#2',
+                      );
+                      if (player.current?.id != track.id) return;
+                      unawaited(
+                        _act(() {
+                          AppLog.instance.trace(
+                            'lib/pages/player_panel.dart::_PlayerPanelState._manuscriptPage.closure#2.closure#1',
+                          );
+                          return player.seek(
+                            milliseconds / 1000,
+                            expectedEpoch: epoch,
+                          );
+                        }),
+                      );
+                    },
+            );
+    }
+    final cardDecoration = BoxDecoration(
+      color: palette.surface.withValues(alpha: .86),
+      borderRadius: BorderRadius.circular(24),
+      border: Border.all(
+        color: palette.hairline.withValues(alpha: .9),
+        width: .7,
+      ),
+      boxShadow: [
+        BoxShadow(
+          color: Colors.black.withValues(alpha: .05),
+          blurRadius: 24,
+          offset: const Offset(0, 8),
+        ),
+      ],
+    );
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final landscape = constraints.maxWidth > constraints.maxHeight * 1.15;
+        if (landscape) {
+          // 横屏：整张阅读卡片在屏幕内水平、垂直居中，四边留白一致；
+          // 集名与主播信息叠在卡片顶部渐隐层内，正文朗读行仍对齐屏幕中心。
+          return Center(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 780),
+                child: SizedBox.expand(
+                  child: DecoratedBox(
+                    decoration: cardDecoration,
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(24),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          // 集名与主播信息独立占据顶部区域，正文从其下方开始，
+                          // 不再叠加在正文之上，避免滚动时文字与副标题重叠。
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(24, 14, 24, 12),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  _title,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 16.5,
+                                    fontWeight: FontWeight.w600,
+                                    height: 1.25,
+                                    letterSpacing: -.15,
+                                    color: palette.textPrimary,
+                                  ),
+                                ),
+                                if (subtitle.isNotEmpty)
+                                  Padding(
+                                    padding: const EdgeInsets.only(top: 4),
+                                    child: Text(
+                                      subtitle,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 11.5,
+                                        height: 1.3,
+                                        color: palette.textFaint,
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
+                          Container(
+                            height: .7,
+                            color: palette.hairline.withValues(alpha: .8),
+                          ),
+                          Expanded(
+                            child: Stack(
+                              children: [
+                                Positioned.fill(child: body),
+                                Positioned(
+                                  right: 12,
+                                  bottom: 12,
+                                  child: _manuscriptFontControl(),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+        }
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 720),
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(28, 2, 28, 14),
+                  child: Column(
+                    children: [
+                      Text(
+                        _title,
+                        textAlign: TextAlign.center,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 19,
+                          fontWeight: FontWeight.w600,
+                          height: 1.32,
+                          letterSpacing: -.2,
+                          color: palette.textPrimary,
+                        ),
+                      ),
+                      if (subtitle.isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 6),
+                          child: Text(
+                            subtitle,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              height: 1.3,
+                              color: palette.textFaint,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            Expanded(
+              child: Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 760),
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
+                    child: DecoratedBox(
+                      decoration: cardDecoration,
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(24),
+                        child: Stack(
+                          children: [
+                            Positioned.fill(child: body),
+                            Positioned(
+                              right: 12,
+                              bottom: 12,
+                              child: _manuscriptFontControl(),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  /// 文稿页右下角的字号调节：点击「Aa」展开面板，用 A- / 滑块 / A+ 实时
+  /// 调整正文字号，并记住上次的选择；面板不遮挡当前朗读行。
+  Widget _manuscriptFontControl() {
+    final palette = AppPalette.of(context);
+    final level = manuscriptFontLevelIndex(_manuscriptFontSize);
+    final levels = kManuscriptFontLevels;
+    void step(int delta) {
+      final next = (level + delta).clamp(0, levels.length - 1);
+      if (next != level) _setManuscriptFontSize(levels[next].size);
+    }
+
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.end,
+      children: [
+        if (_fontPanelOpen) ...[
+          DecoratedBox(
+            decoration: BoxDecoration(
+              color: palette.raised.withValues(alpha: .96),
+              borderRadius: BorderRadius.circular(20),
+              border: Border.all(
+                color: palette.hairline.withValues(alpha: .9),
+                width: .7,
+              ),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: .06),
+                  blurRadius: 14,
+                  offset: const Offset(0, 4),
+                ),
+              ],
+            ),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 4),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  _fontStepButton('A-', level > 0 ? () => step(-1) : null),
+                  SizedBox(
+                    width: 46,
+                    height: 36,
+                    child: Center(
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                          levels[level].name,
+                          key: const ValueKey('manuscriptFontLevel'),
+                          maxLines: 1,
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                            height: 1.1,
+                            color: palette.accent,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  SizedBox(
+                    width: 92,
+                    height: 36,
+                    child: SliderTheme(
+                      data: SliderTheme.of(context).copyWith(
+                        trackHeight: 2.5,
+                        thumbShape: const RoundSliderThumbShape(
+                          enabledThumbRadius: 6,
+                        ),
+                        overlayShape: const RoundSliderOverlayShape(
+                          overlayRadius: 14,
+                        ),
+                        activeTrackColor: palette.accent,
+                        inactiveTrackColor: palette.hairline,
+                        thumbColor: palette.accent,
+                        overlayColor: palette.accent.withValues(alpha: .12),
+                      ),
+                      child: Slider(
+                        key: const ValueKey('manuscriptFontSlider'),
+                        value: level.toDouble(),
+                        min: 0,
+                        max: (levels.length - 1).toDouble(),
+                        divisions: levels.length - 1,
+                        onChanged: (value) {
+                          final next = value.round();
+                          if (next != level) {
+                            _setManuscriptFontSize(levels[next].size);
+                          }
+                        },
+                      ),
+                    ),
+                  ),
+                  _fontStepButton(
+                    'A+',
+                    level < levels.length - 1 ? () => step(1) : null,
+                  ),
+                  _fontResetButton(() {
+                    _setManuscriptFontSize(kDefaultManuscriptFontSize);
+                  }),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+        ],
+        Semantics(
+          button: true,
+          label: '调整文稿字号',
+          child: Material(
+            color: palette.raised.withValues(alpha: .96),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(20),
+              side: BorderSide(
+                color: palette.hairline.withValues(alpha: .9),
+                width: .7,
+              ),
+            ),
+            elevation: 1.5,
+            shadowColor: Colors.black.withValues(alpha: .12),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              key: const ValueKey('manuscriptFontToggle'),
+              onTap: () {
+                AppLog.instance.trace(
+                  "lib/pages/player_panel.dart::_PlayerPanelState._manuscriptFontControl.closure#1",
+                );
+                setState(() => _fontPanelOpen = !_fontPanelOpen);
+              },
+              child: SizedBox(
+                width: 40,
+                height: 40,
+                child: Center(
+                  child: Text(
+                    'Aa',
+                    style: TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w700,
+                      height: 1.1,
+                      letterSpacing: -.3,
+                      color: _fontPanelOpen
+                          ? palette.accent
+                          : palette.textPrimary,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _fontStepButton(String label, VoidCallback? onTap) {
+    final palette = AppPalette.of(context);
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(14),
+      child: SizedBox(
+        height: 36,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 5),
+          child: Center(
+            child: Text(
+              label,
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                height: 1.1,
+                color: onTap == null
+                    ? palette.textFaint.withValues(alpha: .45)
+                    : palette.textSecondary,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _fontResetButton(VoidCallback onTap) {
+    final palette = AppPalette.of(context);
+    return Tooltip(
+      message: '恢复默认字号',
+      child: InkWell(
+        key: const ValueKey('manuscriptFontReset'),
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(14),
+        child: SizedBox(
+          width: 30,
+          height: 36,
+          child: Center(
+            child: Icon(
+              Icons.refresh_rounded,
+              size: 17,
+              color: palette.textSecondary,
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -1842,16 +2340,6 @@ class _PlayerPanelState extends State<PlayerPanel> {
         : track.title;
   }
 
-  /// Album name for the player's top bar; the episode title lives at 22/600
-  /// in the info block below the artwork.
-  String get _albumTitle {
-    AppLog.instance.trace(
-      "lib/pages/player_panel.dart::_PlayerPanelState._albumTitle.get",
-    );
-    final album = _runtime.player.current?.album.trim() ?? '';
-    return album.isEmpty ? '正在播放' : album;
-  }
-
   String _trackArtist(Track? track) {
     AppLog.instance.trace(
       "lib/pages/player_panel.dart::_PlayerPanelState._trackArtist",
@@ -1952,7 +2440,7 @@ class _PlayerPanelState extends State<PlayerPanel> {
   Widget _heroCover(
     String? url,
     double size, {
-    double radius = 14,
+    double radius = 16,
     bool interactive = false,
   }) {
     AppLog.instance.trace(
@@ -1965,7 +2453,6 @@ class _PlayerPanelState extends State<PlayerPanel> {
         ? art
         : Hero(tag: _coverHeroTag, transitionOnUserGestures: true, child: art);
     if (!interactive) return revealed;
-    final player = _runtime.player;
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onDoubleTap: () {
@@ -1974,77 +2461,125 @@ class _PlayerPanelState extends State<PlayerPanel> {
         );
         unawaited(_playPause());
       },
-      onHorizontalDragStart: (details) {
-        AppLog.instance.trace(
-          "lib/pages/player_panel.dart::_PlayerPanelState._heroCover.closure#2",
-        );
-        _coverDragStart = details.localPosition.dx;
-      },
-      onHorizontalDragEnd: (details) {
-        AppLog.instance.trace(
-          "lib/pages/player_panel.dart::_PlayerPanelState._heroCover.closure#3",
-        );
-        final start = _coverDragStart;
-        _coverDragStart = null;
-        if (start == null || start < 24 || _busy || _cancelling) return;
-        final velocity = details.primaryVelocity ?? 0;
-        if (velocity <= -280) {
-          unawaited(_act(player.next));
-        } else if (velocity >= 280) {
-          unawaited(_act(player.previous));
-        }
-      },
       child: revealed,
     );
   }
 
-  PreferredSizeWidget _topBar(String title, {bool landscape = false}) {
+  PreferredSizeWidget _topBar({bool landscape = false}) {
     AppLog.instance.trace(
       "lib/pages/player_panel.dart::_PlayerPanelState._topBar",
     );
-    final palette = AppPalette.of(context);
     final dark = Theme.of(context).brightness == Brightness.dark;
-    // v7 第08屏：nav = 左 i-down / 中「正在播放」9.5 左对齐 / 右 i-more。
-    // 播放页顶栏透明，与封面背景融合；横屏时压缩高度并隐藏小标题，
-    // 把更多垂直空间留给播放内容。
+    final barHeight = landscape ? 46.0 : AppMetric.topBarHeight;
+    // 顶栏不再放返回箭头和「正在播放」，改为居中的「播放 / 文稿」切换，
+    // 右侧保留「更多」；整条顶栏透明，与封面背景融合。
     return AppTopBar(
-      title: '正在播放',
+      title: '',
       backgroundColor: Colors.transparent,
       systemOverlayStyle: dark
           ? SystemUiOverlayStyle.light
           : SystemUiOverlayStyle.dark,
-      toolbarHeight: landscape ? 36 : AppMetric.topBarHeight,
+      toolbarHeight: barHeight,
       automaticallyImplyLeading: false,
       centerTitle: false,
-      titleWidget: landscape
-          ? const SizedBox.shrink()
-          : Padding(
-              padding: const EdgeInsets.only(left: 6),
-              child: Text(
-                '正在播放',
-                maxLines: 1,
-                style: TextStyle(
-                  fontSize: 9.5,
-                  height: 1.2,
-                  letterSpacing: .04,
-                  color: palette.textFaint,
+      titleWidget: SizedBox(
+        width: double.infinity,
+        height: barHeight,
+        child: Stack(
+          alignment: Alignment.center,
+          children: [
+            Center(child: _playerTabs()),
+            Positioned(
+              right: 0,
+              top: 0,
+              bottom: 0,
+              child: Center(child: _moreButton()),
+            ),
+          ],
+        ),
+      ),
+      actions: const [],
+    );
+  }
+
+  /// 顶栏居中的「播放 / 文稿」切换。点击文字切换页面，页面本身也支持左右
+  /// 滑动切换；没有文稿时「文稿」保持置灰，点击给出提示。
+  Widget _playerTabs() {
+    final palette = AppPalette.of(context);
+    final manuscriptReady = _hasManuscript;
+    final playingActive = _selectedPage == 0;
+
+    Widget tab({
+      required String label,
+      required bool selected,
+      required VoidCallback onTap,
+      bool enabled = true,
+    }) {
+      final color = !enabled
+          ? palette.textFaint.withValues(alpha: .38)
+          : selected
+          ? palette.textPrimary
+          : palette.textFaint;
+      return Semantics(
+        button: true,
+        selected: selected,
+        enabled: enabled,
+        child: InkResponse(
+          onTap: onTap,
+          radius: 28,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                AnimatedDefaultTextStyle(
+                  duration: const Duration(milliseconds: 180),
+                  curve: Curves.easeOutCubic,
+                  style: TextStyle(
+                    fontSize: 16,
+                    fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                    height: 1.2,
+                    letterSpacing: .3,
+                    color: color,
+                  ),
+                  child: Text(label),
                 ),
-              ),
+                const SizedBox(height: 5),
+                AnimatedContainer(
+                  duration: const Duration(milliseconds: 200),
+                  curve: Curves.easeOutCubic,
+                  width: selected ? 18 : 0,
+                  height: 3,
+                  decoration: BoxDecoration(
+                    color: palette.accent,
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
+              ],
             ),
-      // 横屏时隐藏左上角收起按钮，让画面更简洁；系统返回键/手势仍可退出。
-      leading: landscape
-          ? null
-          : IconButton(
-              tooltip: '收起播放器',
-              onPressed: () {
-                AppLog.instance.trace(
-                  "lib/pages/player_panel.dart::_PlayerPanelState._topBar.closure#1",
-                );
-                Navigator.of(context).maybePop();
-              },
-              icon: AppIcon('i-down', size: 20, color: palette.textPrimary),
-            ),
-      actions: [_moreButton()],
+          ),
+        ),
+      );
+    }
+
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        tab(label: '播放', selected: playingActive, onTap: () => _selectPage(0)),
+        const SizedBox(width: 8),
+        tab(
+          label: '文稿',
+          selected: !playingActive,
+          enabled: manuscriptReady,
+          onTap: () {
+            if (!manuscriptReady) {
+              _toast('当前声音暂无文稿');
+              return;
+            }
+            _selectPage(1);
+          },
+        ),
+      ],
     );
   }
 
@@ -2347,7 +2882,7 @@ class _PlayerPanelState extends State<PlayerPanel> {
     );
   }
 
-  Widget _infoBlock() {
+  Widget _infoBlock({bool compact = false}) {
     AppLog.instance.trace(
       "lib/pages/player_panel.dart::_PlayerPanelState._infoBlock",
     );
@@ -2374,42 +2909,49 @@ class _PlayerPanelState extends State<PlayerPanel> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           // v7 `.pinfo .l1`：标题 18/600 左对齐 + 右侧 34×34 心形。
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
+          // 收藏按钮的 44dp 命中区与标题区域部分重叠，只按图标实际占位预留
+          // 36dp，避免标题右侧白白少掉近一个字的宽度而提前换行。
+          Stack(
             children: [
-              Expanded(
-                child: Text(
-                  headline,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 18,
-                    fontWeight: FontWeight.w600,
-                    height: 1.35,
-                    letterSpacing: -.18,
-                    color: palette.textPrimary,
-                  ),
+              Padding(
+                padding: const EdgeInsets.only(right: 36),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(
+                      headline,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: compact ? 17 : 19,
+                        fontWeight: FontWeight.w600,
+                        height: compact ? 1.3 : 1.35,
+                        letterSpacing: -.2,
+                        color: palette.textPrimary,
+                      ),
+                    ),
+                    if (subtitle.isNotEmpty)
+                      Padding(
+                        // v7 `.pinfo .s{margin-top:5px;font-size:10.5}`。
+                        padding: EdgeInsets.only(top: compact ? 3 : 5),
+                        child: Text(
+                          subtitle,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: compact ? 10.5 : 11.5,
+                            height: 1.4,
+                            color: palette.textFaint,
+                          ),
+                        ),
+                      ),
+                  ],
                 ),
               ),
-              const SizedBox(width: 8),
-              _favoriteTopAction(track),
+              Positioned(top: -6, right: 0, child: _favoriteTopAction(track)),
             ],
           ),
-          if (subtitle.isNotEmpty)
-            Padding(
-              // v7 `.pinfo .s{margin-top:5px;font-size:10.5}`。
-              padding: const EdgeInsets.only(top: 5),
-              child: Text(
-                subtitle,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 10.5,
-                  height: 1.4,
-                  color: palette.textFaint,
-                ),
-              ),
-            ),
           if (message != null)
             Padding(
               padding: const EdgeInsets.only(top: 2),
@@ -2419,7 +2961,7 @@ class _PlayerPanelState extends State<PlayerPanel> {
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  fontSize: 10.5,
+                  fontSize: 11.5,
                   height: 1.35,
                   color: Theme.of(context).colorScheme.error,
                 ),
@@ -2539,7 +3081,7 @@ class _PlayerPanelState extends State<PlayerPanel> {
     // v7 `.seek{padding:0 22px}` + `.seek .tm{margin-top:8px;font-size:9.5}`：
     // 进度条在上，时间在下方两端，而不是夹在条的两侧。
     return Padding(
-      padding: EdgeInsets.fromLTRB(22, compact ? 2 : 10, 22, 0),
+      padding: EdgeInsets.fromLTRB(22, compact ? 12 : 10, 22, 0),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -3005,29 +3547,6 @@ class _PlayerPanelState extends State<PlayerPanel> {
             _queue();
           },
         );
-      case PlayerQuickAction.manuscript:
-        return PlaybackActionButton(
-          width: double.infinity,
-          height: height,
-          tooltip: '文稿',
-          icon: AppIcon(
-            'i-article',
-            size: 20,
-            color: _selectedPage == 1 ? palette.accent : palette.textSecondary,
-          ),
-          label: '文稿',
-          active: _selectedPage == 1,
-          onPressed: () {
-            AppLog.instance.trace(
-              "lib/pages/player_panel.dart::_PlayerPanelState._quickActionButton.manuscript",
-            );
-            if (!_hasManuscript) {
-              _toast('当前声音暂无文稿');
-              return;
-            }
-            _selectPage(_selectedPage == 1 ? 0 : 1);
-          },
-        );
       case PlayerQuickAction.comments:
         return PlaybackActionButton(
           width: double.infinity,
@@ -3144,12 +3663,6 @@ class _PlayerPanelState extends State<PlayerPanel> {
         if (track != null) unawaited(_likeAction(track));
       case PlayerQuickAction.queue:
         _queue();
-      case PlayerQuickAction.manuscript:
-        if (!_hasManuscript) {
-          _toast('当前声音暂无文稿');
-        } else {
-          _selectPage(_selectedPage == 1 ? 0 : 1);
-        }
       case PlayerQuickAction.comments:
         if (track == null) {
           _toast('还没有选择声音');
@@ -3285,36 +3798,32 @@ class _PlayerPanelState extends State<PlayerPanel> {
     required double height,
     required bool hasTools,
   }) {
-    final horizontal = width >= 1000 ? 36.0 : 24.0;
-    final gap = width >= 1000 ? 44.0 : 28.0;
-    // 左侧封面同时受可用高度和宽度约束；上下各留约 44dp，避免内容顶到
-    // 右上角的「更多」悬浮按钮，同时让整块内容在屏幕内垂直居中。
-    final side = math.max(
-      120.0,
-      math.min(math.min(height - 88, width * 0.34), 420.0),
-    );
-    // 用 minHeight 让整块内容在可用高度内严格垂直居中（此前贴在顶部，
-    // 造成上方留白大、下方内容紧贴底部），内容过高时仍可滚动兜底。
+    final gap = width >= 1000 ? 48.0 : 32.0;
+    // 整块内容固定宽度并水平居中，左右留白相等；宽度不足时至少保留 24dp。
+    final blockWidth = math.max(320.0, math.min(width - 48, 1120.0));
+    var side = math.min(math.min(height - 32, blockWidth * .36), 420.0);
+    side = math.max(96.0, math.min(side, blockWidth - gap - 200));
+    final rightWidth = math.max(200.0, blockWidth - side - gap);
+    // 用 minHeight 让整块内容在可用高度内严格垂直居中，内容过高时仍可滚动兜底。
     return SingleChildScrollView(
       key: const PageStorageKey('playerPlayback'),
       physics: const ClampingScrollPhysics(),
-      padding: EdgeInsets.symmetric(horizontal: horizontal),
       child: ConstrainedBox(
         constraints: BoxConstraints(minHeight: math.max(0, height)),
-        child: Align(
-          alignment: Alignment.center,
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 1120),
+        child: Center(
+          child: SizedBox(
+            width: blockWidth,
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.center,
               children: [
-                _heroCover(coverUrl, side, radius: 16, interactive: true),
+                _heroCover(coverUrl, side, radius: 18, interactive: true),
                 SizedBox(width: gap),
-                Expanded(
+                SizedBox(
+                  width: rightWidth,
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      _infoBlock(),
+                      _infoBlock(compact: true),
                       _progressRow(compact: true),
                       _transportRow(track, compact: true),
                       if (hasTools) _toolPanel(track, compact: true),
@@ -3340,17 +3849,9 @@ class _PlayerPanelState extends State<PlayerPanel> {
         AppLog.instance.trace(
           "lib/pages/player_panel.dart::_PlayerPanelState._paneArea.closure#1",
         );
-        final landscape = constraints.maxWidth > constraints.maxHeight * 1.15;
-        final minPaneWidth = math.max(
-          460.0,
-          MediaQuery.textScalerOf(context).scale(340),
-        );
-        // 横屏时播放页采用左封面右信息的左右布局，不再并排文稿栏。
-        _configurePanes(
-          landscape
-              ? 1
-              : (constraints.maxWidth / minPaneWidth).floor().clamp(1, 2),
-        );
+        // 播放与文稿统一为单页，通过顶部标签或左右滑动切换；横屏也只保留
+        // 一页，保证标签与滑动在任何尺寸下都可用。
+        _configurePanes(1);
         _ensureSelectedPage();
         final order = _pageOrder;
         // Both pages are built eagerly: the manuscript pane drives its own
@@ -3749,23 +4250,66 @@ class _PlayerPanelState extends State<PlayerPanel> {
         );
         if (!widget.expanded) return _dock();
         final track = _runtime.player.current;
-        final landscape =
-            MediaQuery.orientationOf(context) == Orientation.landscape;
-        final topInset = MediaQuery.paddingOf(context).top;
-        final topBarHeight = landscape ? 36.0 : AppMetric.topBarHeight;
+        final palette = AppPalette.of(context);
+        final media = MediaQuery.of(context);
+        final landscape = media.orientation == Orientation.landscape;
+        final topInset = media.padding.top;
+        final topBarHeight = landscape ? 46.0 : AppMetric.topBarHeight;
+        // 横屏两侧按较大的安全边距对称留白，避免刘海或圆角让内容整体偏移。
+        final sideInset = math.max(media.padding.left, media.padding.right);
+        final topBar = _topBar(landscape: landscape);
+        // 横竖屏保持同一棵组件树结构，仅切换是否响应点按；否则旋转时
+        // PageView 会被重建并回到第 0 页，而标签仍停留在「文稿」。
+        final Widget content = GestureDetector(
+          behavior: HitTestBehavior.translucent,
+          onTap: landscape ? _toggleLandscapeChrome : null,
+          child: _paneArea(),
+        );
         return _withKeyboard(
           Scaffold(
             extendBodyBehindAppBar: true,
-            appBar: _topBar(_albumTitle, landscape: landscape),
+            appBar: landscape
+                ? PreferredSize(
+                    preferredSize: Size.fromHeight(topBarHeight),
+                    child: IgnorePointer(
+                      ignoring: !_landscapeChromeVisible,
+                      child: AnimatedOpacity(
+                        opacity: _landscapeChromeVisible ? 1 : 0,
+                        duration: const Duration(milliseconds: 180),
+                        curve: Curves.easeOut,
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              begin: Alignment.topCenter,
+                              end: Alignment.bottomCenter,
+                              colors: [
+                                palette.bg.withValues(alpha: .92),
+                                palette.bg.withValues(alpha: .55),
+                                palette.bg.withValues(alpha: 0),
+                              ],
+                              stops: const [0, .55, 1],
+                            ),
+                          ),
+                          child: topBar,
+                        ),
+                      ),
+                    ),
+                  )
+                : topBar,
             body: CoverPlaybackBackdrop(
               coverUrl: track?.displayCoverUrl?.toString(),
-              // 横屏时顶栏只是右上角的悬浮「更多」按钮，不再占用垂直空间，
-              // 让封面与右侧信息区在整屏高度内居中，上下留白一致。
               child: Padding(
                 padding: EdgeInsets.only(
                   top: landscape ? 0 : topInset + topBarHeight,
+                  left: landscape ? sideInset : 0,
+                  right: landscape ? sideInset : 0,
                 ),
-                child: SafeArea(top: false, child: _paneArea()),
+                child: SafeArea(
+                  top: false,
+                  left: !landscape,
+                  right: !landscape,
+                  child: content,
+                ),
               ),
             ),
           ),

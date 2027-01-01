@@ -6,6 +6,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi' show Abi;
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:crypto/crypto.dart';
 import 'package:device_info_plus/device_info_plus.dart';
@@ -18,7 +19,9 @@ import 'package:path_provider/path_provider.dart';
 import 'package:pub_semver/pub_semver.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../common/theme.dart';
 import '../common/widgets/app_toast.dart';
+import '../common/widgets/markdown_notes.dart';
 import '../storage/app_storage.dart';
 import 'android_platform.dart';
 import 'app_log.dart';
@@ -646,67 +649,9 @@ class UpdateService extends ChangeNotifier {
             AppLog.instance.trace(
               'lib/services/update_service.dart::UpdateService.check.closure#1.closure#1',
             );
-            return AlertDialog(
-              title: const Text('发现新版本'),
-              content: SizedBox(
-                width: 440,
-                child: SingleChildScrollView(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        release.tag,
-                        style: Theme.of(dialogContext).textTheme.titleLarge,
-                      ),
-                      const SizedBox(height: 8),
-                      Text('当前版本：$versionLabel'),
-                      const SizedBox(height: 16),
-                      SelectableText(
-                        release.notes.isEmpty ? '此版本未提供更新说明。' : release.notes,
-                      ),
-                      const SizedBox(height: 8),
-                      TextButton(
-                        onPressed: () {
-                          AppLog.instance.trace(
-                            'lib/services/update_service.dart::UpdateService.check.closure#1.closure#1.closure#1',
-                          );
-                          Navigator.pop(dialogContext, _UpdateAction.page);
-                        },
-                        child: const Text('查看官方发布页'),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              actions: [
-                TextButton(
-                  onPressed: () {
-                    AppLog.instance.trace(
-                      'lib/services/update_service.dart::UpdateService.check.closure#1.closure#1.closure#2',
-                    );
-                    Navigator.pop(dialogContext, _UpdateAction.ignore);
-                  },
-                  child: const Text('忽略此版本'),
-                ),
-                TextButton(
-                  onPressed: () {
-                    AppLog.instance.trace(
-                      'lib/services/update_service.dart::UpdateService.check.closure#1.closure#1.closure#3',
-                    );
-                    Navigator.pop(dialogContext);
-                  },
-                  child: const Text('稍后'),
-                ),
-                FilledButton(
-                  onPressed: () {
-                    AppLog.instance.trace(
-                      'lib/services/update_service.dart::UpdateService.check.closure#1.closure#1.closure#4',
-                    );
-                    Navigator.pop(dialogContext, _UpdateAction.download);
-                  },
-                  child: const Text('下载更新'),
-                ),
-              ],
+            return _ReleaseDialog(
+              release: release,
+              currentVersion: versionLabel,
             );
           },
         );
@@ -785,6 +730,221 @@ class UpdateService extends ChangeNotifier {
     _downloadCancel?.cancel('Update service disposed');
     _http.close(force: true);
     super.dispose();
+  }
+}
+
+class _ReleaseDialog extends StatelessWidget {
+  const _ReleaseDialog({required this.release, required this.currentVersion});
+
+  final UpdateRelease release;
+  final String currentVersion;
+
+  @override
+  Widget build(BuildContext context) {
+    AppLog.instance.trace(
+      'lib/services/update_service.dart::_ReleaseDialog.build',
+    );
+    final palette = AppPalette.of(context);
+    final media = MediaQuery.of(context);
+    final maxHeight = math.min(media.size.height * .8, 640.0);
+    final smallText = TextStyle(
+      fontSize: 12.5,
+      fontWeight: FontWeight.w500,
+      height: 1.2,
+    );
+    return Dialog(
+      backgroundColor: palette.raised,
+      surfaceTintColor: Colors.transparent,
+      elevation: 0,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AppMetric.radiusDialog),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          minWidth: 280,
+          maxWidth: 420,
+          maxHeight: maxHeight,
+        ),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(22, 20, 22, 14),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      '发现新版本',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 19,
+                        fontWeight: FontWeight.w600,
+                        height: 1.25,
+                        letterSpacing: -.2,
+                        color: palette.textPrimary,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: palette.accentSoft,
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Text(
+                      release.tag,
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        height: 1.2,
+                        color: palette.accent,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 5),
+              Text(
+                '当前版本 $currentVersion',
+                style: TextStyle(
+                  fontSize: 12,
+                  height: 1.35,
+                  color: palette.textFaint,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+              ),
+              const SizedBox(height: 14),
+              Flexible(
+                child: Container(
+                  decoration: BoxDecoration(
+                    color: palette.sunken,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: palette.hairline),
+                  ),
+                  clipBehavior: Clip.antiAlias,
+                  child: SingleChildScrollView(
+                    key: const ValueKey('updateNotesScroll'),
+                    padding: const EdgeInsets.fromLTRB(16, 14, 14, 16),
+                    child: MarkdownNotes(source: release.notes),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 8),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Flexible(
+                    child: TextButton.icon(
+                      onPressed: () {
+                        AppLog.instance.trace(
+                          'lib/services/update_service.dart::_ReleaseDialog.closure#1',
+                        );
+                        Navigator.pop(context, _UpdateAction.page);
+                      },
+                      icon: Icon(
+                        Icons.open_in_new_rounded,
+                        size: 14,
+                        color: palette.accent,
+                      ),
+                      label: Text(
+                        '查看官方发布页',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w500,
+                          color: palette.accent,
+                        ),
+                      ),
+                      style: TextButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(horizontal: 4),
+                        minimumSize: const Size(0, 36),
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        visualDensity: VisualDensity.compact,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Flexible(
+                    child: TextButton(
+                      onPressed: () {
+                        AppLog.instance.trace(
+                          'lib/services/update_service.dart::_ReleaseDialog.closure#2',
+                        );
+                        Navigator.pop(context, _UpdateAction.ignore);
+                      },
+                      style: TextButton.styleFrom(
+                        foregroundColor: palette.textSecondary,
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        minimumSize: const Size(0, 36),
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        visualDensity: VisualDensity.compact,
+                        textStyle: smallText,
+                      ),
+                      child: const Text(
+                        '忽略此版本',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 2),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: [
+                  TextButton(
+                    onPressed: () {
+                      AppLog.instance.trace(
+                        'lib/services/update_service.dart::_ReleaseDialog.closure#3',
+                      );
+                      Navigator.pop(context);
+                    },
+                    style: TextButton.styleFrom(
+                      foregroundColor: palette.textSecondary,
+                      padding: const EdgeInsets.symmetric(horizontal: 14),
+                      minimumSize: const Size(0, 40),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      textStyle: smallText.copyWith(fontSize: 13.5),
+                    ),
+                    child: const Text('稍后'),
+                  ),
+                  const SizedBox(width: 6),
+                  FilledButton(
+                    onPressed: () {
+                      AppLog.instance.trace(
+                        'lib/services/update_service.dart::_ReleaseDialog.closure#4',
+                      );
+                      Navigator.pop(context, _UpdateAction.download);
+                    },
+                    style: FilledButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 18),
+                      minimumSize: const Size(0, 40),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      textStyle: smallText.copyWith(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    child: const Text('下载更新'),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 }
 

@@ -1384,6 +1384,7 @@ class _AlbumPageViewState extends State<AlbumPageView> {
   Future<void>? _historyRead;
   int _overviewRequest = 0, _tab = 0;
   int? _rangeStart;
+  String? _progressOwner;
   bool _continueBusy = false, _followBusy = false;
   bool? _following;
   String? _unavailablePoster;
@@ -1418,6 +1419,7 @@ class _AlbumPageViewState extends State<AlbumPageView> {
         (widget.runtime.storage.state['settings']
             as Map)['catalogueAscending'] !=
         false;
+    _progressOwner = widget.runtime.player.libraryIdentity;
     widget.runtime.addListener(_runtimeChanged);
     _downloaded = _completedTrackIds();
     _restoreCache();
@@ -1461,6 +1463,7 @@ class _AlbumPageViewState extends State<AlbumPageView> {
     _overview = null;
     _cloudProgress = null;
     _historyRead = null;
+    _progressOwner = widget.runtime.player.libraryIdentity;
     _following = null;
     _rangeStart = null;
     _album = null;
@@ -1529,9 +1532,13 @@ class _AlbumPageViewState extends State<AlbumPageView> {
 
     if (!mounted) return;
     final client = _client;
+    final owner = widget.runtime.player.libraryIdentity;
+    final ownerChanged = owner != _progressOwner;
+    if (ownerChanged) _progressOwner = owner;
     final accountChanged =
         !identical(client, _libraryClient) ||
-        client.cacheIdentity != _libraryKey;
+        client.cacheIdentity != _libraryKey ||
+        ownerChanged;
     if (accountChanged) _accountEpoch++;
     final libraryChanged = widget.runtime.libraryRevision != _libraryRevision;
     _libraryRevision = widget.runtime.libraryRevision;
@@ -1628,12 +1635,13 @@ class _AlbumPageViewState extends State<AlbumPageView> {
           request == _overviewRequest;
     }
 
+    final progressClient = widget.runtime.client;
     final cloud = _historyRead = () async {
       AppLog.instance.trace(
         "lib/pages/catalogue_page.dart::_AlbumPageViewState._loadOverview.closure#1",
       );
       try {
-        final progress = await XmlyHistory(client).progress(
+        final progress = await XmlyHistory(progressClient).progress(
           albumId: albumId,
           timeout: const Duration(seconds: 2),
           isActive: active,
@@ -1703,7 +1711,8 @@ class _AlbumPageViewState extends State<AlbumPageView> {
       "lib/pages/catalogue_page.dart::_AlbumPageViewState._savedProgress",
     );
     final library =
-        (widget.runtime.storage.state['library'] as Map)[_client.identity];
+        (widget.runtime.storage.state['library']
+            as Map)[widget.runtime.player.libraryIdentity];
     final entries = library is Map ? library['playbackProgress'] : null;
     final entry = entries is Map ? entries[trackId] : null;
     if (entry is! Map) return null;
@@ -1727,7 +1736,7 @@ class _AlbumPageViewState extends State<AlbumPageView> {
     final current = player.current;
     if (current != null &&
         current.albumId == widget.albumId &&
-        player.playbackIdentity == _client.identity &&
+        player.playbackIdentity == player.libraryIdentity &&
         player.sourceKind.isNotEmpty) {
       return (
         track: current,
@@ -1794,6 +1803,7 @@ class _AlbumPageViewState extends State<AlbumPageView> {
     final client = _client,
         key = _client.cacheIdentity,
         albumId = widget.albumId;
+    final owner = widget.runtime.player.libraryIdentity;
     final epoch = _accountEpoch;
     bool active() {
       AppLog.instance.trace(
@@ -1814,7 +1824,7 @@ class _AlbumPageViewState extends State<AlbumPageView> {
     try {
       final currentPlayer = widget.runtime.player;
       if ((currentPlayer.current?.albumId != albumId ||
-              currentPlayer.playbackIdentity != client.identity ||
+              currentPlayer.playbackIdentity != owner ||
               currentPlayer.sourceKind.isEmpty) &&
           !currentPlayer.effectiveSettings.disableCloudResume) {
         await _historyRead;
@@ -1824,7 +1834,7 @@ class _AlbumPageViewState extends State<AlbumPageView> {
       final player = widget.runtime.player;
       if (record != null &&
           player.current?.id == record.track.id &&
-          player.playbackIdentity == client.identity &&
+          player.playbackIdentity == owner &&
           player.sourceKind.isNotEmpty) {
         if (!player.playing) await player.resume();
         return;
@@ -1870,7 +1880,7 @@ class _AlbumPageViewState extends State<AlbumPageView> {
           albumId,
           track.id,
           track: track,
-          accountIdentity: client.identity,
+          accountIdentity: owner,
           historyProgress: record == null
               ? null
               : (
@@ -1905,17 +1915,40 @@ class _AlbumPageViewState extends State<AlbumPageView> {
     }
   }
 
+  Future<void> _pauseFromFooter() async {
+    AppLog.instance.trace(
+      "lib/pages/catalogue_page.dart::_AlbumPageViewState._pauseFromFooter",
+    );
+    try {
+      await widget.runtime.player.pause();
+    } catch (error, stack) {
+      _recordCatalogueError('Pausing album playback failed', error, stack);
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(_safeError(error))));
+      }
+    }
+  }
+
   Widget _footer() {
     AppLog.instance.trace(
       "lib/pages/catalogue_page.dart::_AlbumPageViewState._footer",
     );
     final palette = AppPalette.of(context);
     final record = _continueRecord;
+    final player = widget.runtime.player;
+    final active =
+        record != null &&
+        player.current?.id == record.track.id &&
+        player.playbackIdentity == player.libraryIdentity &&
+        player.sourceKind.isNotEmpty;
+    final playing = active && player.playing;
     final position = record?.track.officialPosition;
     final at = record == null ? '' : _duration(record.position);
     final label = record == null
         ? (_suggestedTrackId == null ? '开始播放' : '播放')
-        : '${position == null ? '继续播放' : '继续第 $position 集'}'
+        : '${playing ? '暂停' : '继续'}'
+              '${position == null ? '播放' : '第 $position 集'}'
               '${at.isEmpty ? '' : ' · $at'}';
     // v7 第06屏底栏：80dp，左两格 44 宽「选集 / 下载」，右边一颗主按钮。
     Widget action(String label, String icon) {
@@ -1977,6 +2010,8 @@ class _AlbumPageViewState extends State<AlbumPageView> {
                         child: InkWell(
                           onTap: _album == null || _continueBusy
                               ? null
+                              : playing
+                              ? _pauseFromFooter
                               : _continuePlayback,
                           child: Center(
                             child: _continueBusy
@@ -2784,6 +2819,15 @@ class _AlbumPageViewState extends State<AlbumPageView> {
     );
   }
 
+  /// 选集序号列宽度：按专辑总集数位数自适应，避免 4 位数被裁掉。
+  double _serialWidth(int ordinal) {
+    final total = _catalogueTotal;
+    final widest = total > ordinal ? total : ordinal;
+    final digits = widest <= 0 ? 3 : '$widest'.length;
+    final width = digits * MediaQuery.textScalerOf(context).scale(6.2) + 2;
+    return width < 22 ? 22 : width;
+  }
+
   void _revealTarget(Track target, int generation) {
     AppLog.instance.trace(
       "lib/pages/catalogue_page.dart::_AlbumPageViewState._revealTarget",
@@ -3276,7 +3320,7 @@ class _AlbumPageViewState extends State<AlbumPageView> {
         throw const XmlyException('offline_playback', '此声音本地文件不存在，请重新下载后播放');
       await widget.runtime.player.playTrack(
         track,
-        accountIdentity: client.identity,
+        accountIdentity: widget.runtime.player.libraryIdentity,
         historyProgress: historyProgress,
       );
       return;
@@ -3296,7 +3340,7 @@ class _AlbumPageViewState extends State<AlbumPageView> {
         widget.albumId,
         track.id,
         track: track,
-        accountIdentity: widget.accountIdentity,
+        accountIdentity: widget.runtime.player.libraryIdentity,
       );
     }
   }
@@ -4346,7 +4390,7 @@ class _AlbumPageViewState extends State<AlbumPageView> {
     );
     final player = widget.runtime.player;
     if (player.current?.id != track.id ||
-        player.playbackIdentity != _client.identity) {
+        player.playbackIdentity != player.libraryIdentity) {
       return _programTile(track);
     }
     return StreamBuilder<void>(
@@ -4369,7 +4413,7 @@ class _AlbumPageViewState extends State<AlbumPageView> {
     final player = widget.runtime.player;
     final current =
         player.current?.id == track.id &&
-        player.playbackIdentity == _client.identity;
+        player.playbackIdentity == player.libraryIdentity;
     final saved = _savedProgress(track.id);
     final cloud = _cloudProgress;
     final remotePosition = cloud?['track_id'] == track.id
@@ -4447,11 +4491,14 @@ class _AlbumPageViewState extends State<AlbumPageView> {
                 )
               else
                 // v7 `.eprow .no2{width:22;text-align:right;mono 10.5}`。
+                // 序号列按专辑最大集数位数自适应，避免 4 位数被裁掉。
                 SizedBox(
-                  width: 22,
+                  width: _serialWidth(_trackOrdinal(track) ?? 0),
                   child: Text(
                     '${track.officialPosition ?? '—'}',
                     maxLines: 1,
+                    softWrap: false,
+                    overflow: TextOverflow.visible,
                     textAlign: TextAlign.right,
                     style: TextStyle(
                       fontSize: 10.5,

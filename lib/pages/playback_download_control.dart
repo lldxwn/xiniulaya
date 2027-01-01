@@ -161,14 +161,13 @@ class _PlaybackDownloadControlState extends State<PlaybackDownloadControl> {
         [track],
         accountIdentity: identity,
         polling: polling,
-        previewBilling: false,
       );
       if (!mounted) return;
       if (batch.items.isEmpty) {
         AppToast.show(context, '该声音已下载或已在下载列表中');
         return;
       }
-      await runtime.downloads.enqueue(batch, confirmed: true);
+      await runtime.downloads.enqueue(batch);
     } catch (error, stack) {
       AppLog.instance.write(
         AppLogLevel.warning,
@@ -328,14 +327,13 @@ Future<void> downloadCurrentTrackFromPlayer(
       [track],
       accountIdentity: identity,
       polling: polling,
-      previewBilling: false,
     );
     if (!context.mounted) return;
     if (batch.items.isEmpty) {
       AppToast.show(context, '该声音已下载或已在下载列表中');
       return;
     }
-    await runtime.downloads.enqueue(batch, confirmed: true);
+    await runtime.downloads.enqueue(batch);
   } catch (error, stack) {
     AppLog.instance.write(
       AppLogLevel.warning,

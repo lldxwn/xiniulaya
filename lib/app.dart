@@ -18,7 +18,6 @@ import 'common/widgets/scroll_behavior.dart';
 import 'common/widgets/app_shutdown_overlay.dart';
 import 'common/widgets/log_upload_prompt_host.dart';
 import 'pages/shell_page.dart';
-import 'pages/download_page.dart';
 import 'pages/player_panel.dart';
 import 'pages/mini_player_page.dart';
 import 'pages/window_close_preferences.dart';
@@ -92,12 +91,6 @@ class _MyAppState extends State<MyApp>
 
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    widget.runtime.confirmDownload = (batch) async {
-      AppLog.instance.trace("lib/app.dart::_MyAppState.initState.closure#1");
-
-      final context = _navigator.currentContext;
-      return context == null ? false : confirmDownloadBatch(context, batch);
-    };
     widget.runtime.requestExit = () {
       AppLog.instance.trace("lib/app.dart::_MyAppState.initState.closure#2");
       return onCloseRequested(explicitExit: true);
@@ -646,10 +639,9 @@ class _MyAppState extends State<MyApp>
   }
 
   @override
-  @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
-      unawaited(widget.runtime.downloadVerifier.onAppResumed());
+      widget.runtime.onResumed();
     }
   }
 
@@ -660,7 +652,6 @@ class _MyAppState extends State<MyApp>
     if (Platform.isWindows || Platform.isMacOS || Platform.isLinux) {
       windowManager.removeListener(this);
     }
-    widget.runtime.confirmDownload = null;
     widget.runtime.requestExit = null;
     if (Platform.isWindows) {
       widget.runtime.removeListener(_updateTray);

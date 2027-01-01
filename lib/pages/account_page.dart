@@ -4,6 +4,8 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../common/account_label.dart';
+import '../common/reward_message.dart';
 import '../api/xmly_client.dart';
 import '../api/xmly_profile.dart';
 import '../api/xmly_login.dart';
@@ -50,8 +52,6 @@ String _accountError(Object error) {
     'network' || 'network_error' || 'http_error' => '连接失败或超时，请检查网络。短信不会自动重发。',
     'uncertain' => '请求结果未知，请先在官方 App 核对，不要重复领取。',
     'reward_rejected' => '领取未成功，请在官方 App 检查。',
-    'reward_paused' => '领取已暂停，请先在官方 App 核对，再选择恢复领取。',
-    'unsettled' || 'usage_uncertain' => '听时暂时无法确认，正在自动核对，请稍后再试。',
     'integration_required' => '暂时无法安全切换账号，原账号已保留。',
     'credential_write_failed' => '安全凭据保存失败，原账号已保留。',
     'credential_mismatch' => '请导入该账号的 Cookie，并保留原设备 ID；其他账号不能恢复此记录。',
@@ -94,9 +94,6 @@ void _recordAccountError(Object error, StackTrace stack) {
         'rate_limited',
         'uncertain',
         'reward_rejected',
-        'reward_paused',
-        'unsettled',
-        'usage_uncertain',
         'credential_mismatch',
         'credential_missing',
         'missing',
@@ -132,6 +129,12 @@ Future<bool> _confirm(
   );
 }
 
+class _ClaimResult {
+  const _ClaimResult(this.outcome, this.quota);
+  final RewardOutcome outcome;
+  final Quota? quota;
+}
+
 class AccountPage extends StatefulWidget {
   const AccountPage({
     required this.storage,
@@ -147,7 +150,7 @@ class AccountPage extends StatefulWidget {
   final AccountService accounts;
   final VoidCallback? onChanged;
   final Listenable? updates;
-  final Future<Quota> Function(String identity)? queryQuota;
+  final Future<Quota?> Function(String identity)? queryQuota;
 
   /// 宽屏（设置页右侧分栏）外层没有导航栏，需要页内标题；
   /// 窄屏是一个带 AppTopBar 的路由，再画一遍标题就重复了。
@@ -199,8 +202,7 @@ class _AccountPageState extends State<AccountPage> {
         [
           identity,
           if (records[identity] case final Map record)
-            for (final field in ['uid', 'deviceHint', 'rewardPaused', 'quota'])
-              record[field],
+            for (final field in ['uid', 'deviceHint', 'quota']) record[field],
         ],
     ]);
   }
@@ -326,6 +328,23 @@ class _AccountPageState extends State<AccountPage> {
           avatarUrl: profile.avatarUrl ?? previous?.avatarUrl,
         );
       });
+      final nickname = profile.nickname?.trim();
+      if (nickname != null && nickname.isNotEmpty) {
+        try {
+          await widget.storage.transaction((state) {
+            final accounts = state['accounts'];
+            final current = accounts is Map ? accounts[identity] : null;
+            if (current is Map && current['uid'] == profile.uid) {
+              current['nickname'] = nickname;
+              current['nicknameCheckedAt'] = DateTime.now()
+                  .toUtc()
+                  .millisecondsSinceEpoch;
+            }
+          });
+        } catch (_) {
+          // 昵称缓存失败不影响账号操作，下一次刷新会再补。
+        }
+      }
     } catch (error, stack) {
       if (!AppLog.instance.errorWasRecorded(error)) {
         AppLog.instance.write(
@@ -487,92 +506,100 @@ class _AccountPageState extends State<AccountPage> {
         "lib/pages/account_page.dart::_AccountPageState._quota.closure#1",
       );
 
-      final quota = await widget.accounts.runWithAccount(identity, (client) {
+      final quota = await widget.accounts.runWithAccount<Quota?>(identity, (
+        client,
+      ) {
         AppLog.instance.trace(
           "lib/pages/account_page.dart::_AccountPageState._quota.closure#1.closure#1",
         );
         return widget.queryQuota?.call(identity) ?? client.queryQuota();
       });
+      if (quota == null) return;
       await _storeQuota(identity, quota);
       _refreshProfiles(identity: identity);
     });
+  }
+
+  Quota? _storedQuota(String identity) {
+    AppLog.instance.trace(
+      "lib/pages/account_page.dart::_AccountPageState._storedQuota",
+    );
+    final accounts = widget.storage.state['accounts'];
+    final record = accounts is Map ? accounts[identity] : null;
+    final raw = record is Map ? record['quota'] : null;
+    if (raw is! Map) return null;
+    try {
+      return Quota.fromJson(Map<String, dynamic>.from(raw));
+    } catch (_) {
+      return null;
+    }
   }
 
   Future<void> _claim(String identity, String uid) async {
     AppLog.instance.trace(
       "lib/pages/account_page.dart::_AccountPageState._claim",
     );
-
-    if (!await _confirm(
-          context,
-          '领取听时',
-          '为账号 $uid 发送一次领取请求？领取结果以官方 App 为准。',
-          action: '领取一次',
-        ) ||
-        !mounted)
-      return;
     await _run(() async {
       AppLog.instance.trace(
         "lib/pages/account_page.dart::_AccountPageState._claim.closure#1",
       );
 
-      try {
-        final quota = await widget.accounts.runWithAccount(identity, (
-          client,
-        ) async {
+      final result = await widget.accounts.runWithAccount<_ClaimResult>(
+        identity,
+        (client) async {
           AppLog.instance.trace(
             "lib/pages/account_page.dart::_AccountPageState._claim.closure#1.closure#1",
           );
-
-          final record = (widget.storage.state['accounts'] as Map)[identity];
-          if (record is Map && record['rewardPaused'] == true) {
-            throw const AccountException('reward_paused', '领取已暂停');
+          // 带上已有余额（包括本地核验过的记录），领取响应若直接返回最新余额
+          // 就能立即采用，无需为“不知道设备状态”再补查一次 config。
+          Quota? previous = client.cachedQuota;
+          if (previous == null) {
+            previous = _storedQuota(identity);
+            if (previous != null) client.adoptQuota(previous);
           }
-          // Manual issuance is a single request, not the automatic refill loop.
-          await XmlyRewards(client).claim({});
-          return client.queryQuota();
-        });
-        await _storeQuota(identity, quota);
-      } catch (error, stack) {
-        _recordAccountError(error, stack);
-        await widget.storage.transaction((state) {
-          AppLog.instance.trace(
-            "lib/pages/account_page.dart::_AccountPageState._claim.closure#1.closure#2",
-          );
-
-          final record = (state['accounts'] as Map)[identity];
-          if (record is Map) record['rewardPaused'] = true;
-        });
-        rethrow;
-      }
-    });
-  }
-
-  Future<void> _resumeRewards(String identity, String uid) async {
-    AppLog.instance.trace(
-      "lib/pages/account_page.dart::_AccountPageState._resumeRewards",
-    );
-
-    if (!await _confirm(
-          context,
-          '恢复领取',
-          '请先在官方 App 核对账号 $uid 上一次领取的结果。确认已核对，并允许之后重新领取？',
-          action: '已核对，恢复',
-        ) ||
-        !mounted)
-      return;
-    await _run(() {
-      AppLog.instance.trace(
-        "lib/pages/account_page.dart::_AccountPageState._resumeRewards.closure#1",
+          final outcome = await XmlyRewards(client)
+              .claimOnce(beforeSeconds: previous?.remainingSeconds);
+          Quota? quota = outcome.quota;
+          if (outcome.ok || outcome.dailyLimitReached) {
+            // 领取成功但响应未带余额，或当日档位已发完需要核对是否满额时，
+            // 补查一次最新余额；失败不影响已拿到的结果。
+            if (quota == null) {
+              try {
+                quota = await client.queryQuota();
+              } catch (_) {
+                // 补查失败时沿用已有结果与提示。
+              }
+            }
+          }
+          return _ClaimResult(outcome, quota);
+        },
       );
-      return widget.storage.transaction((state) {
-        AppLog.instance.trace(
-          "lib/pages/account_page.dart::_AccountPageState._resumeRewards.closure#1.closure#1",
+      if (result.quota != null) await _storeQuota(identity, result.quota!);
+      _refreshProfiles(identity: identity);
+      if (result.outcome.ok) {
+        _notify(rewardSuccessMessage(result.quota));
+      } else {
+        AppLog.instance.write(
+          AppLogLevel.info,
+          'reward',
+          'Manual reward claim rejected',
+          data: {
+            'identity': identity,
+            'error': result.outcome.errorCode,
+            'serverCode': result.outcome.serverCode,
+            'serverMessage': result.outcome.serverMessage,
+            'uncertain': result.outcome.uncertain,
+          },
+          localOnly: true,
+          promptUser: false,
         );
-
-        final record = (state['accounts'] as Map)[identity];
-        if (record is Map) record['rewardPaused'] = false;
-      });
+        _notify(
+          rewardFailureMessage(
+            result.outcome,
+            remainingSeconds: result.quota?.remainingSeconds,
+          ),
+        );
+      }
     });
   }
 
@@ -585,7 +612,7 @@ class _AccountPageState extends State<AccountPage> {
         (!await _confirm(
               context,
               '开启自动领取',
-              '对所有已登录账号生效：可用听时不足 2 小时时尝试领取至 4 小时。请求失败会暂停该账号的自动领取，需人工核对后恢复。',
+              '对所有已登录账号生效：当天首次使用时查询剩余听时，不足当天所需时长时自动补领；当天已足够则不再查询。领取失败会自动重试一次，仍失败则稍后重试。',
               action: '开启',
             ) ||
             !mounted))
@@ -598,7 +625,6 @@ class _AccountPageState extends State<AccountPage> {
         AppLog.instance.trace(
           "lib/pages/account_page.dart::_AccountPageState._toggleAuto.closure#1.closure#1",
         );
-
         (state['settings'] as Map)['autoClaim'] = value;
       });
     });
@@ -612,7 +638,7 @@ class _AccountPageState extends State<AccountPage> {
     if (!await _confirm(
           context,
           '移除此账号',
-          '移除账号 $uid 的登录信息？已有扣时记录会保留。移除主账号时会优先选取剩余可用账号作为主账号。',
+          '移除账号「${accountLabel(widget.storage, identity)}」的登录信息？已有扣时记录会保留。移除主账号时会优先选取剩余可用账号作为主账号。',
           action: '移除',
         ) ||
         !mounted)
@@ -623,6 +649,19 @@ class _AccountPageState extends State<AccountPage> {
       );
       return widget.accounts.remove(identity);
     });
+  }
+
+  void _notify(String message) {
+    AppLog.instance.trace(
+      "lib/pages/account_page.dart::_AccountPageState._notify",
+    );
+    if (!mounted) return;
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    if (messenger == null) return;
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(
+      SnackBar(content: Text(message), duration: const Duration(seconds: 3)),
+    );
   }
 
   Future<void> _copyDeviceId(String deviceId) async {
@@ -657,7 +696,6 @@ class _AccountPageState extends State<AccountPage> {
       identity,
     );
     final active = widget.accounts.activeClient?.identity == identity;
-    final paused = record['rewardPaused'] == true;
     final quota = record['quota'];
     Quota? verified;
     try {
@@ -678,9 +716,15 @@ class _AccountPageState extends State<AccountPage> {
     final profile = _profiles[identity];
     final avatar = profile?.avatarUrl;
     final nickname = profile?.nickname?.replaceAll(RegExp(r'\s+'), ' ').trim();
-    final displayName = nickname == null || nickname.isEmpty
-        ? '账号 $uid'
-        : nickname;
+    final cached = record['nickname'];
+    final cachedName = cached is String
+        ? cached.replaceAll(RegExp(r'\s+'), ' ').trim()
+        : '';
+    final displayName = nickname != null && nickname.isNotEmpty
+        ? nickname
+        : cachedName.isNotEmpty
+        ? cachedName
+        : accountLabel(widget.storage, identity);
     final fullDevice = widget.accounts.deviceIdFor(identity);
     final palette = AppPalette.of(context);
     Widget tag(String label) {
@@ -918,18 +962,6 @@ class _AccountPageState extends State<AccountPage> {
                   ),
                 ),
               ),
-            if (paused)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(14, 8, 14, 0),
-                child: Text(
-                  '领取已暂停，请先在官方 App 核对上一次结果。',
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    height: 1.5,
-                    color: palette.accent,
-                  ),
-                ),
-              ),
             Padding(
               padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
               child: Wrap(
@@ -977,7 +1009,7 @@ class _AccountPageState extends State<AccountPage> {
                     child: const Text('查询听时'),
                   ),
                   FilledButton(
-                    onPressed: _busy || paused
+                    onPressed: _busy
                         ? null
                         : () {
                             AppLog.instance.trace(
@@ -987,18 +1019,6 @@ class _AccountPageState extends State<AccountPage> {
                           },
                     child: const Text('领取一次'),
                   ),
-                  if (paused)
-                    OutlinedButton(
-                      onPressed: _busy
-                          ? null
-                          : () {
-                              AppLog.instance.trace(
-                                "lib/pages/account_page.dart::_AccountPageState._account.closure#8",
-                              );
-                              _resumeRewards(identity, uid);
-                            },
-                      child: const Text('核对后恢复自动领取'),
-                    ),
                   TextButton(
                     onPressed: _busy
                         ? null
@@ -1140,7 +1160,7 @@ class _AccountPageState extends State<AccountPage> {
                 children: [
                   AppFieldRow(
                     title: '自动领取听时',
-                    caption: '不足 2 小时补充至 4 小时，对所有账号生效',
+                    caption: '每天首次使用时按当天剩余时间自动补足，余额足够当天不再领取',
                     child: Switch(
                       value: _autoClaim,
                       onChanged: _busy ? null : _toggleAuto,
