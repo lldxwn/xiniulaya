@@ -202,7 +202,7 @@ class _BookmarkNoteDialogState extends State<_BookmarkNoteDialog> {
           ),
         ),
         actions: [
-          TextButton(
+          OutlinedButton(
             onPressed: _saving
                 ? null
                 : () {

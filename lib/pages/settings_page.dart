@@ -2,6 +2,7 @@
 // lib/pages/setting/view.dart, commit
 // d9e9626f1a3f89cd9ca85e18f61aaba02634e12a (GNU GPL v3).
 // Source: https://github.com/bggRGjQaUbCoE/PiliPlus
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -9,7 +10,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:path/path.dart' as p;
 
 import '../common/theme.dart';
-import '../common/widgets/adaptive_text.dart';
+import '../common/widgets/app_icon.dart';
 import '../common/widgets/app_top_bar.dart';
 import '../services/app_runtime.dart';
 import '../services/app_log.dart';
@@ -143,7 +144,20 @@ class _SettingsPageState extends State<SettingsPage> {
     };
   }
 
-  void _open(_SettingsSection section, String title, bool wide) {
+  // 窄屏路由顶栏显示的正式页名（列表行标题保持简称，两者解耦）。
+  static const _pageNames = <_SettingsSection, String>{
+    _SettingsSection.account: '账号',
+    _SettingsSection.download: '下载设置',
+    _SettingsSection.media: '媒体处理',
+    _SettingsSection.playback: '播放设置',
+    _SettingsSection.discovery: '搜索与发现',
+    _SettingsSection.appearance: '外观',
+    _SettingsSection.backup: '备份与恢复',
+    _SettingsSection.developer: '开发设置',
+    _SettingsSection.about: '关于',
+  };
+
+  void _open(_SettingsSection section, bool wide) {
     AppLog.instance.trace(
       "lib/pages/settings_page.dart::_SettingsPageState._open",
     );
@@ -166,7 +180,7 @@ class _SettingsPageState extends State<SettingsPage> {
             // 每个设置子页拥有独立的消息容器，提示随页面一起销毁，不带到上一级。
             return ScaffoldMessenger(
               child: Scaffold(
-                appBar: AppTopBar(title: title),
+                appBar: AppTopBar(title: _pageNames[section]!),
                 body: SafeArea(child: _detail(section)),
               ),
             );
@@ -239,7 +253,7 @@ class _SettingsPageState extends State<SettingsPage> {
           AppLog.instance.trace(
             "lib/pages/settings_page.dart::_SettingsPageState._list.closure#1",
           );
-          _open(item.section, item.title, wide);
+          _open(item.section, wide);
         },
       );
     }
@@ -931,6 +945,54 @@ class _AboutSettings extends StatelessWidget {
 
   final UpdateService updates;
 
+  /// 更新下载渠道选择：镜像仅加速安装包下载，检查更新始终直连 GitHub。
+  Future<void> _showUpdateSourceDialog(
+    BuildContext context,
+    UpdateService updates,
+  ) {
+    AppLog.instance.trace(
+      "lib/pages/settings_page.dart::_AboutSettings._showUpdateSourceDialog",
+    );
+    return showDialog<void>(
+      context: context,
+      builder: (dialogContext) => SimpleDialog(
+        title: const Text('选择下载渠道'),
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
+            child: Text(
+              '镜像仅加速安装包下载；检查更新始终直连 GitHub。下载失败时会自动尝试其他渠道。',
+              style: TextStyle(
+                fontSize: 12.5,
+                height: 1.5,
+                color: AppPalette.of(context).textSecondary,
+              ),
+            ),
+          ),
+          RadioGroup<UpdateDownloadChannel>(
+            groupValue: updates.downloadChannel,
+            onChanged: (value) {
+              AppLog.instance.trace(
+                "lib/pages/settings_page.dart::_AboutSettings._showUpdateSourceDialog.closure#2",
+              );
+              if (value != null) unawaited(updates.setDownloadChannel(value));
+              Navigator.pop(dialogContext);
+            },
+            child: Column(
+              children: [
+                for (final channel in UpdateDownloadChannel.values)
+                  RadioListTile<UpdateDownloadChannel>(
+                    value: channel,
+                    title: Text(channel.label),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Future<void> _openContact(BuildContext context, String url) {
     AppLog.instance.trace(
       "lib/pages/settings_page.dart::_AboutSettings._openContact",
@@ -1039,11 +1101,13 @@ class _AboutSettings extends StatelessWidget {
                     value: updates.autoCheck,
                     onChanged: updates.setAutoCheck,
                   ),
-                  const ListTile(
+                  ListTile(
                     contentPadding: EdgeInsets.zero,
-                    leading: Icon(Icons.cloud_download_outlined),
-                    title: Text('更新源'),
-                    trailing: Text('GitHub'),
+                    leading: const Icon(Icons.cloud_download_outlined),
+                    title: const Text('更新源'),
+                    subtitle: Text(updates.downloadChannel.label),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () => _showUpdateSourceDialog(context, updates),
                   ),
                   ListTile(
                     contentPadding: EdgeInsets.zero,
@@ -1067,18 +1131,17 @@ class _AboutSettings extends StatelessWidget {
                           },
                   ),
                   if (updates.ignoredVersion != null)
-                    Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        AdaptiveText('已忽略 ${updates.ignoredVersion}'),
-                        Align(
-                          alignment: AlignmentDirectional.centerEnd,
-                          child: TextButton(
-                            onPressed: updates.clearIgnoredVersion,
-                            child: const Text('恢复提醒'),
-                          ),
-                        ),
-                      ],
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: const Icon(Icons.notifications_paused_outlined),
+                      title: const Text('已忽略的版本'),
+                      subtitle: Text(
+                        '${updates.ignoredVersion}，不再自动提醒该版本',
+                      ),
+                      trailing: TextButton(
+                        onPressed: updates.clearIgnoredVersion,
+                        child: const Text('恢复提醒'),
+                      ),
                     ),
                   if (updates.error != null)
                     Padding(
@@ -1090,26 +1153,6 @@ class _AboutSettings extends StatelessWidget {
                         ),
                       ),
                     ),
-                  ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text('官方发布页'),
-                    subtitle: const SelectableText(
-                      'https://github.com/lldxwn/xiniulaya/releases/latest',
-                    ),
-                    trailing: IconButton(
-                      tooltip: '打开官方发布页',
-                      icon: const Icon(Icons.open_in_new),
-                      onPressed: () {
-                        AppLog.instance.trace(
-                          "lib/pages/settings_page.dart::_AboutSettings.build.closure#1.closure#3",
-                        );
-                        _openContact(
-                          context,
-                          'https://github.com/lldxwn/xiniulaya/releases/latest',
-                        );
-                      },
-                    ),
-                  ),
                 ],
               ),
             ),
@@ -1120,7 +1163,7 @@ class _AboutSettings extends StatelessWidget {
                 children: [
                   ListTile(
                     contentPadding: EdgeInsets.zero,
-                    leading: const Icon(Icons.code),
+                    leading: const AppIcon('i-github'),
                     title: const Text('GitHub'),
                     subtitle: const SelectableText(
                       'https://github.com/lldxwn/xiniulaya',
@@ -1143,21 +1186,44 @@ class _AboutSettings extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 24),
-            const _SettingsGroup(
+            _SettingsGroup(
               title: '开源声明',
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text('界面与 Windows 窗口改编自 PiliPlus，采用 GNU GPL v3。'),
-                  SizedBox(height: 8),
-                  SelectableText('https://github.com/bggRGjQaUbCoE/PiliPlus'),
-                  SizedBox(height: 8),
-                  SelectableText('d9e9626f1a3f89cd9ca85e18f61aaba02634e12a'),
-                  SizedBox(height: 16),
-                  Text('原喜马拉雅组件来自 XIAOYA Nano，采用 AGPL-3.0-or-later。'),
-                  SizedBox(height: 8),
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: const AppIcon('i-code'),
+                    title: const Text('PiliPlus'),
+                    subtitle: const Text('界面与 Windows 窗口改编来源 · GNU GPL v3'),
+                    trailing: IconButton(
+                      tooltip: '打开 PiliPlus 仓库',
+                      icon: const Icon(Icons.open_in_new),
+                      onPressed: () {
+                        AppLog.instance.trace(
+                          "lib/pages/settings_page.dart::_AboutSettings.build.closure#1.closure#8",
+                        );
+                        _openContact(
+                          context,
+                          'https://github.com/bggRGjQaUbCoE/PiliPlus',
+                        );
+                      },
+                    ),
+                  ),
+                  const ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: AppIcon('i-code'),
+                    title: Text('XIAOYA Nano'),
+                    subtitle: Text('原喜马拉雅组件来源 · AGPL-3.0-or-later'),
+                  ),
+                  const SizedBox(height: 4),
                   Text(
-                    '应用与第三方许可证见“查看许可”，对应源码和构建来源见项目仓库；桌面包另附 LICENSE、NOTICE 和 licenses。',
+                    '应用与第三方许可证见“查看许可”；对应源码和构建来源见项目仓库，桌面包另附 LICENSE、NOTICE 和 licenses。',
+                    style: TextStyle(
+                      fontSize: 12,
+                      height: 1.6,
+                      color: palette.textFaint,
+                    ),
                   ),
                 ],
               ),

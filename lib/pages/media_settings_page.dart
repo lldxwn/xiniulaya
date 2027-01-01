@@ -490,7 +490,7 @@ class _MediaSettingsPageState extends State<MediaSettingsPage> {
               MediaQuery.sizeOf(context).width < 320 ? 8 : 16,
             ),
             children: [
-              if (!widget.embedded)
+              if (widget.embedded)
                 Padding(
                   padding: const EdgeInsets.fromLTRB(2, 6, 2, 4),
                   child: Text(
@@ -735,7 +735,7 @@ class _MediaSettingsPageState extends State<MediaSettingsPage> {
                           )
                         : const Text('保存'),
                   ),
-                  TextButton(
+                  OutlinedButton(
                     key: const ValueKey('cancelMedia'),
                     onPressed: _saving ? null : _cancel,
                     child: const Text('取消'),
@@ -1014,7 +1014,7 @@ class _AlbumTagsPageState extends State<AlbumTagsPage> {
                         onPressed: _saving ? null : _save,
                         child: const Text('保存'),
                       ),
-                      TextButton(
+                      OutlinedButton(
                         onPressed: _saving
                             ? null
                             : () {

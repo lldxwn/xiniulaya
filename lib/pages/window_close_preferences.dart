@@ -232,7 +232,7 @@ class _WindowCloseChoiceDialogState extends State<WindowCloseChoiceDialog> {
         ),
       ),
       actions: [
-        TextButton(
+        OutlinedButton(
           onPressed: () {
             AppLog.instance.trace(
               "lib/pages/window_close_preferences.dart::_WindowCloseChoiceDialogState.build.closure#2",

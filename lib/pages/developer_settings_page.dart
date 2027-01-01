@@ -442,7 +442,7 @@ class _DeveloperSettingsPageState extends State<DeveloperSettingsPage> {
                 child: ListView(
                   padding: const EdgeInsets.all(16),
                   children: [
-                    if (!widget.embedded)
+                    if (widget.embedded)
                       Padding(
                         padding: const EdgeInsets.fromLTRB(2, 6, 2, 4),
                         child: Text(
@@ -585,65 +585,80 @@ class _DeveloperSettingsPageState extends State<DeveloperSettingsPage> {
                         ),
                         Padding(
                           padding: const EdgeInsets.fromLTRB(14, 4, 14, 12),
-                          child: Wrap(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
                             spacing: 8,
-                            runSpacing: 8,
                             children: [
-                              FilledButton.icon(
-                                onPressed: _busy || _selected == null
-                                    ? null
-                                    : () {
-                                        AppLog.instance.trace(
-                                          "lib/pages/developer_settings_page.dart::_DeveloperSettingsPageState.build.closure#1.closure#1.closure#3",
-                                        );
-                                        _export(clipboard: false);
-                                      },
-                                icon: const Icon(Icons.save_alt, size: 18),
-                                label: const Text('导出到文件'),
+                              Wrap(
+                                spacing: 8,
+                                runSpacing: 8,
+                                children: [
+                                  FilledButton.icon(
+                                    onPressed: _busy || _selected == null
+                                        ? null
+                                        : () {
+                                            AppLog.instance.trace(
+                                              "lib/pages/developer_settings_page.dart::_DeveloperSettingsPageState.build.closure#1.closure#1.closure#3",
+                                            );
+                                            _export(clipboard: false);
+                                          },
+                                    icon: const Icon(Icons.save_alt, size: 18),
+                                    label: const Text('导出到文件'),
+                                  ),
+                                  OutlinedButton.icon(
+                                    onPressed: _busy || _selected == null
+                                        ? null
+                                        : () {
+                                            AppLog.instance.trace(
+                                              "lib/pages/developer_settings_page.dart::_DeveloperSettingsPageState.build.closure#1.closure#1.closure#4",
+                                            );
+                                            _export(clipboard: true);
+                                          },
+                                    icon: const Icon(
+                                      Icons.copy_outlined,
+                                      size: 18,
+                                    ),
+                                    label: const Text('复制到剪贴板'),
+                                  ),
+                                ],
                               ),
-                              OutlinedButton.icon(
-                                onPressed: _busy || _selected == null
-                                    ? null
-                                    : () {
-                                        AppLog.instance.trace(
-                                          "lib/pages/developer_settings_page.dart::_DeveloperSettingsPageState.build.closure#1.closure#1.closure#4",
-                                        );
-                                        _export(clipboard: true);
-                                      },
-                                icon: const Icon(Icons.copy_outlined, size: 18),
-                                label: const Text('复制到剪贴板'),
-                              ),
-                              OutlinedButton.icon(
-                                onPressed:
-                                    _busy ||
-                                        _selected == null ||
-                                        _selectedIsCurrent()
-                                    ? null
-                                    : _deleteSelected,
-                                icon: const Icon(
-                                  Icons.delete_outline,
-                                  size: 18,
-                                ),
-                                label: const Text('删除此日志'),
-                              ),
-                              OutlinedButton.icon(
-                                onPressed:
-                                    _busy ||
-                                        !_sessions.any(
-                                          (session) => !session.isCurrent,
-                                        )
-                                    ? null
-                                    : _clearHistory,
-                                icon: const Icon(
-                                  Icons.delete_sweep_outlined,
-                                  size: 18,
-                                ),
-                                label: const Text('清空历史'),
-                              ),
-                              TextButton.icon(
-                                onPressed: _busy ? null : _refresh,
-                                icon: const Icon(Icons.refresh, size: 18),
-                                label: const Text('刷新'),
+                              Wrap(
+                                spacing: 8,
+                                runSpacing: 8,
+                                children: [
+                                  OutlinedButton.icon(
+                                    onPressed:
+                                        _busy ||
+                                            _selected == null ||
+                                            _selectedIsCurrent()
+                                        ? null
+                                        : _deleteSelected,
+                                    icon: const Icon(
+                                      Icons.delete_outline,
+                                      size: 18,
+                                    ),
+                                    label: const Text('删除此日志'),
+                                  ),
+                                  OutlinedButton.icon(
+                                    onPressed:
+                                        _busy ||
+                                            !_sessions.any(
+                                              (session) => !session.isCurrent,
+                                            )
+                                        ? null
+                                        : _clearHistory,
+                                    icon: const Icon(
+                                      Icons.delete_sweep_outlined,
+                                      size: 18,
+                                    ),
+                                    label: const Text('清空历史'),
+                                  ),
+                                  OutlinedButton.icon(
+                                    onPressed: _busy ? null : _refresh,
+                                    icon: const Icon(Icons.refresh, size: 18),
+                                    label: const Text('刷新'),
+                                  ),
+                                ],
                               ),
                             ],
                           ),
@@ -718,6 +733,10 @@ class _DeveloperSettingsPageState extends State<DeveloperSettingsPage> {
                             AppLog.instance.trace(
                               "lib/pages/developer_settings_page.dart::_DeveloperSettingsPageState.build.closure#1.closure#1.closure#6",
                             );
+                            // 发行包未注入上报地址时该功能不生效，直接隐藏整行。
+                            if (status == ErrorReportingStatus.unconfigured) {
+                              return const SizedBox.shrink();
+                            }
                             return AppFieldRow(
                               title: '错误报告',
                               caption: '自动反馈运行问题',

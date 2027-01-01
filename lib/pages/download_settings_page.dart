@@ -532,7 +532,7 @@ class _DownloadSettingsPageState extends State<DownloadSettingsPage>
             MediaQuery.sizeOf(context).width < 320 ? 8 : 16,
           ),
           children: [
-            if (!widget.embedded)
+            if (widget.embedded)
               Padding(
                 padding: const EdgeInsets.fromLTRB(2, 6, 2, 4),
                 child: Text(
@@ -862,7 +862,7 @@ class _DownloadSettingsPageState extends State<DownloadSettingsPage>
                         ),
                         const SizedBox(height: 3),
                         Text(
-                          '清除所有账号及匿名播放地址，下次使用时重新获取；不删除已下载音频。',
+                          '清除播放地址缓存，下次播放时重新获取；不影响登录状态和已下载音频。',
                           style: TextStyle(
                             fontSize: 11.5,
                             height: 1.4,
@@ -878,7 +878,7 @@ class _DownloadSettingsPageState extends State<DownloadSettingsPage>
                                 : _clearUrlCache,
                             icon: const Icon(Icons.delete_outline, size: 18),
                             label: Text(
-                              _clearingUrlCache ? '正在清除…' : '清除所有 URL 缓存',
+                              _clearingUrlCache ? '正在清除…' : '清除播放地址缓存',
                             ),
                           ),
                         ),

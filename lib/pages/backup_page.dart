@@ -365,7 +365,7 @@ class _BackupPageState extends State<BackupPage> {
             MediaQuery.sizeOf(context).width < 320 ? 8 : 16,
           ),
           children: [
-            if (!widget.embedded)
+            if (widget.embedded)
               Padding(
                 padding: const EdgeInsets.fromLTRB(2, 6, 2, 4),
                 child: Text(
@@ -416,7 +416,7 @@ class _BackupPageState extends State<BackupPage> {
                 _BackupContentRow(
                   icon: 'i-dl',
                   title: '下载任务',
-                  caption: '任务与分集进度，恢复后保持暂停',
+                  caption: '任务与分集进度；下载目录失效时会要求重新选择',
                   value: '包含',
                 ),
               ],
@@ -474,6 +474,15 @@ class _BackupPageState extends State<BackupPage> {
                   ),
                 ),
               ),
+            const SizedBox(height: 6),
+            Text(
+              '超过 64 MiB 会拒绝导出。',
+              style: TextStyle(
+                fontSize: 12,
+                height: 1.6,
+                color: palette.textFaint,
+              ),
+            ),
             const SizedBox(height: 14),
             SizedBox(
               height: 46,
@@ -500,7 +509,7 @@ class _BackupPageState extends State<BackupPage> {
               children: [
                 AppFieldRow(
                   title: '恢复备份',
-                  caption: '先查看内容，再确认覆盖',
+                  caption: '先查看内容，再确认覆盖；任务恢复后保持暂停',
                   onTap: _busy ? null : _import,
                   child: Icon(
                     Icons.chevron_right,
@@ -508,26 +517,9 @@ class _BackupPageState extends State<BackupPage> {
                     size: 20,
                   ),
                 ),
-                AppFieldRow(
-                  title: '未完成任务',
-                  caption: '恢复后保持暂停，不会自行开始下载',
-                  child: Icon(
-                    Icons.pause_circle_outline_rounded,
-                    color: palette.textFaint,
-                    size: 20,
-                  ),
-                ),
               ],
             ),
             const SizedBox(height: 12),
-            Text(
-              '超过 64 MiB 会拒绝导出；下载目录失效时会要求重新选择。',
-              style: TextStyle(
-                fontSize: 9,
-                height: 1.7,
-                color: palette.textFaint,
-              ),
-            ),
             if (_busy)
               const Padding(
                 padding: EdgeInsets.symmetric(vertical: 16),

@@ -427,7 +427,7 @@ Future<void> setAlbumAutoDownload(
           ),
         ),
         actions: [
-          TextButton(
+          OutlinedButton(
             onPressed: () {
               AppLog.instance.trace(
                 "lib/pages/download_page.dart::setAlbumAutoDownload.closure#1.closure#1",
@@ -936,7 +936,7 @@ class _DownloadPageState extends State<DownloadPage> {
                 ),
               ),
               actions: [
-                TextButton(
+                OutlinedButton(
                   onPressed: () {
                     AppLog.instance.trace(
                       "lib/pages/download_page.dart::_DownloadPageState._adjustProcessing.closure#1.closure#1.closure#5",

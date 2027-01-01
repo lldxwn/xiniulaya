@@ -568,16 +568,18 @@ class _PlayerPanelState extends State<PlayerPanel> {
     _showLandscapeChrome();
   }
 
-  void _showLandscapeChrome() {
+  void _showLandscapeChrome({bool autoHide = true}) {
     if (!mounted) return;
     if (!_landscapeChromeVisible) {
       setState(() => _landscapeChromeVisible = true);
     }
     _chromeHideTimer?.cancel();
-    _chromeHideTimer = Timer(const Duration(seconds: 3), () {
-      if (!mounted) return;
-      setState(() => _landscapeChromeVisible = false);
-    });
+    if (autoHide) {
+      _chromeHideTimer = Timer(const Duration(seconds: 3), () {
+        if (!mounted) return;
+        setState(() => _landscapeChromeVisible = false);
+      });
+    }
   }
 
   void _hideLandscapeChrome() {
@@ -600,12 +602,8 @@ class _PlayerPanelState extends State<PlayerPanel> {
     if (inZone) {
       _hoverHideTimer?.cancel();
       if (_hoverSuppressShow) return;
-      if (!_landscapeChromeVisible) {
-        _showLandscapeChrome();
-      } else {
-        // 悬停期间顶栏保持常显，覆盖点击路径的 3 秒自动收起。
-        _chromeHideTimer?.cancel();
-      }
+      // 悬停路径显示后不启动 3 秒自动收起，鼠标停在热区内即保持常显。
+      _showLandscapeChrome(autoHide: false);
     } else {
       _hoverSuppressShow = false;
       _scheduleHoverHide();
@@ -620,7 +618,8 @@ class _PlayerPanelState extends State<PlayerPanel> {
   void _scheduleHoverHide() {
     if (!_landscapeChromeVisible) return;
     _hoverHideTimer?.cancel();
-    _hoverHideTimer = Timer(const Duration(milliseconds: 500), () {
+    // 桌面端以悬停为准：离开热区约 200ms 后立即收起，防边缘抖动。
+    _hoverHideTimer = Timer(const Duration(milliseconds: 200), () {
       if (!mounted) return;
       setState(() => _landscapeChromeVisible = false);
     });

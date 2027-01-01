@@ -1019,7 +1019,7 @@ class _AccountPageState extends State<AccountPage> {
                           },
                     child: const Text('领取一次'),
                   ),
-                  TextButton(
+                  OutlinedButton(
                     onPressed: _busy
                         ? null
                         : () {
@@ -1062,7 +1062,7 @@ class _AccountPageState extends State<AccountPage> {
               MediaQuery.sizeOf(context).width < 320 ? 8 : 16,
             ),
             children: [
-              if (!widget.embedded)
+              if (widget.embedded)
                 Padding(
                   padding: const EdgeInsets.fromLTRB(2, 6, 2, 4),
                   child: Text(
@@ -1286,18 +1286,18 @@ class _CredentialDialogState extends State<_CredentialDialog> {
                   maxLines: 8,
                   keyboardType: TextInputType.multiline,
                   autocorrect: false,
-                  enableSuggestions: false,
+                  // 不设 enableSuggestions:false：该标志会让国产 ROM 将字段判定
+                  // 为隐私输入并强制弹出系统安全键盘，导致 Cookie 无法粘贴。
                   smartDashesType: SmartDashesType.disabled,
                   smartQuotesType: SmartQuotesType.disabled,
                   enableIMEPersonalizedLearning: false,
                   inputFormatters: [LengthLimitingTextInputFormatter(65536)],
                   decoration: const InputDecoration(
-                    labelText: 'Cookie',
+                    // 不覆盖全局输入框主题：跟随应用的填充式样式（无描边）。
                     hintText: '1&_token=UID&令牌; 1&_device=android&设备ID&3.4.10;',
                     helperText: '可粘贴多行 Cookie 或请求头，自动提取登录字段',
                     hintMaxLines: 2,
                     helperMaxLines: 3,
-                    border: OutlineInputBorder(),
                   ),
                 ),
                 if (widget.recoveryIdentity != null)
@@ -1339,7 +1339,7 @@ class _CredentialDialogState extends State<_CredentialDialog> {
           ),
         ),
         actions: [
-          TextButton(
+          OutlinedButton(
             onPressed: _busy
                 ? null
                 : () {
@@ -1750,8 +1750,7 @@ class _SmsLoginDialogState extends State<_SmsLoginDialog> {
                             cursorColor: palette.accent,
                             textAlignVertical: TextAlignVertical.center,
                             autocorrect: false,
-                            enableSuggestions: false,
-                            enableIMEPersonalizedLearning: false,
+                                      enableIMEPersonalizedLearning: false,
                             keyboardType: TextInputType.phone,
                             inputFormatters: [
                               LengthLimitingTextInputFormatter(19),
@@ -1802,8 +1801,7 @@ class _SmsLoginDialogState extends State<_SmsLoginDialog> {
                                   cursorColor: palette.accent,
                                   textAlignVertical: TextAlignVertical.center,
                                   autocorrect: false,
-                                  enableSuggestions: false,
-                                  enableIMEPersonalizedLearning: false,
+                                                  enableIMEPersonalizedLearning: false,
                                   keyboardType: TextInputType.number,
                                   inputFormatters: [
                                     FilteringTextInputFormatter.digitsOnly,

@@ -298,7 +298,6 @@ class _ThemeColorEditorState extends State<ThemeColorEditor> {
           key: const ValueKey('themeHexInput'),
           controller: _hex,
           autocorrect: false,
-          enableSuggestions: false,
           textCapitalization: TextCapitalization.characters,
           decoration: InputDecoration(
             labelText: '色值（HEX）',
@@ -365,7 +364,7 @@ class _ThemeColorEditorState extends State<ThemeColorEditor> {
           spacing: 8,
           runSpacing: 8,
           children: [
-            TextButton(
+            OutlinedButton(
               key: const ValueKey('themeColorCancel'),
               onPressed: widget.onCancel,
               child: const Text('取消'),

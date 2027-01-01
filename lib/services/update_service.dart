@@ -27,6 +27,31 @@ import 'android_platform.dart';
 import 'app_log.dart';
 import 'http_log_attempt.dart';
 
+/// 更新包下载渠道。镜像仅给下载地址加前缀（参考 XMPro 的做法），
+/// 检查更新用的 GitHub API 始终直连——镜像不转发 API。
+enum UpdateDownloadChannel {
+  direct('GitHub 直连', ''),
+  ghProxyCom('gh-proxy.com 镜像', 'https://gh-proxy.com/'),
+  ghproxyNet('ghproxy.net 镜像', 'https://ghproxy.net/');
+
+  const UpdateDownloadChannel(this.label, this.prefix);
+
+  final String label;
+  final String prefix;
+
+  static UpdateDownloadChannel fromStorage(Object? value) =>
+      UpdateDownloadChannel.values.firstWhere(
+        (channel) => channel.name == value,
+        orElse: () => UpdateDownloadChannel.direct,
+      );
+
+  /// 把 GitHub 下载地址改写为该渠道地址；非 GitHub 地址原样返回。
+  Uri mirror(Uri uri) =>
+      prefix.isEmpty || uri.host != 'github.com'
+          ? uri
+          : Uri.parse(prefix + uri.toString());
+}
+
 /// Stable release metadata; download resolution is deferred until user action.
 class UpdateRelease {
   UpdateRelease._(this.tag, this.version, this.notes, this._assets) {
@@ -247,6 +272,29 @@ class UpdateService extends ChangeNotifier {
     final value = _preferences['ignoredVersion'];
     return value is String ? value : null;
   }
+
+  UpdateDownloadChannel get downloadChannel {
+    AppLog.instance.trace(
+      'lib/services/update_service.dart::UpdateService.downloadChannel.get',
+    );
+    return UpdateDownloadChannel.fromStorage(_preferences['downloadChannel']);
+  }
+
+  Future<void> setDownloadChannel(UpdateDownloadChannel value) async {
+    AppLog.instance.trace(
+      'lib/services/update_service.dart::UpdateService.setDownloadChannel',
+    );
+
+    await _save({'downloadChannel': value.name});
+  }
+
+  /// 下载尝试顺序：用户选择的渠道优先，其次直连，最后其余镜像兜底。
+  List<UpdateDownloadChannel> get _channelOrder => [
+    downloadChannel,
+    ...UpdateDownloadChannel.values.where(
+      (channel) => channel != downloadChannel,
+    ),
+  ];
 
   String get versionLabel {
     AppLog.instance.trace(
@@ -540,60 +588,82 @@ class UpdateService extends ChangeNotifier {
       'lib/services/update_service.dart::UpdateService._download',
     );
     _downloadCancel = token;
-    File? partial;
-    try {
-      final names = await _assetNames(release);
-      _checkCancelled(token);
-      final (asset, sums) = await _resolveAsset(release, names);
-      final expected = await _checksum(asset, sums, token);
-      _checkCancelled(token);
-      final root = Platform.isAndroid
-          ? await getApplicationSupportDirectory()
-          : await getApplicationCacheDirectory();
-      final directory = Directory(p.join(root.path, 'updates'));
-      await directory.create(recursive: true);
-      await _cleanOldArtifacts(directory);
-      _checkCancelled(token);
-      partial = File(p.join(directory.path, '${asset.name}.part'));
-      progress('正在下载更新…', null);
-      await _http.download(
-        asset.uri.toString(),
-        partial.path,
-        cancelToken: token,
-        deleteOnError: true,
-        options: Options(
-          followRedirects: true,
-          maxRedirects: 5,
-          receiveTimeout: const Duration(minutes: 2),
-          headers: const {'Accept': 'application/octet-stream'},
-        ),
-        onReceiveProgress: (received, total) {
-          AppLog.instance.trace(
-            'lib/services/update_service.dart::UpdateService._download.closure#1',
-          );
-          progress(
-            '正在下载更新…',
-            total > 0 ? (received / total).clamp(0.0, 1.0) : null,
-          );
-        },
-      );
-      _checkCancelled(token);
-      progress('正在校验安装包…', null);
-      await _verify(_UpdateDownload(partial, expected, asset.size), token);
-      _checkCancelled(token);
-      final target = File(p.join(directory.path, asset.name));
-      if (await target.exists()) await target.delete();
-      final ready = await partial.rename(target.path);
-      partial = null;
-      return _UpdateDownload(ready, expected, asset.size);
-    } catch (failure, stack) {
-      if (!token.isCancelled && !_disposed)
-        _localFailure('Downloading update failed', failure, stack);
-      rethrow;
-    } finally {
-      if (partial != null) await _deleteFile(partial);
-      if (identical(_downloadCancel, token)) _downloadCancel = null;
+    Object? lastFailure;
+    StackTrace? lastStack;
+    // 渠道顺序：用户所选 → 直连 → 其余镜像。任一渠道失败自动降级重试，
+    // 全部失败才向调用方抛错（与 XMPro 的逐渠道容错一致）。
+    for (final channel in _channelOrder) {
+      File? partial;
+      try {
+        final names = await _assetNames(release);
+        _checkCancelled(token);
+        final (asset, sums) = await _resolveAsset(release, names);
+        final expected = await _checksum(
+          asset,
+          sums == null ? null : channel.mirror(sums),
+          token,
+        );
+        _checkCancelled(token);
+        final root = Platform.isAndroid
+            ? await getApplicationSupportDirectory()
+            : await getApplicationCacheDirectory();
+        final directory = Directory(p.join(root.path, 'updates'));
+        await directory.create(recursive: true);
+        await _cleanOldArtifacts(directory);
+        _checkCancelled(token);
+        partial = File(p.join(directory.path, '${asset.name}.part'));
+        progress('正在下载更新…', null);
+        await _http.download(
+          channel.mirror(asset.uri).toString(),
+          partial.path,
+          cancelToken: token,
+          deleteOnError: true,
+          options: Options(
+            followRedirects: true,
+            maxRedirects: 5,
+            receiveTimeout: const Duration(minutes: 2),
+            headers: const {'Accept': 'application/octet-stream'},
+          ),
+          onReceiveProgress: (received, total) {
+            AppLog.instance.trace(
+              'lib/services/update_service.dart::UpdateService._download.closure#1',
+            );
+            progress(
+              '正在下载更新…',
+              total > 0 ? (received / total).clamp(0.0, 1.0) : null,
+            );
+          },
+        );
+        _checkCancelled(token);
+        progress('正在校验安装包…', null);
+        await _verify(_UpdateDownload(partial, expected, asset.size), token);
+        _checkCancelled(token);
+        final target = File(p.join(directory.path, asset.name));
+        if (await target.exists()) await target.delete();
+        final ready = await partial.rename(target.path);
+        partial = null;
+        return _UpdateDownload(ready, expected, asset.size);
+      } catch (failure, stack) {
+        if (token.isCancelled || _disposed) {
+          if (partial != null) await _deleteFile(partial);
+          if (!token.isCancelled && !_disposed) {
+            _localFailure('Downloading update failed', failure, stack);
+          }
+          rethrow;
+        }
+        lastFailure = failure;
+        lastStack = stack;
+        if (partial != null) await _deleteFile(partial);
+        progress('${channel.label}下载失败，正在尝试其他渠道…', null);
+      } finally {
+        if (identical(_downloadCancel, token)) _downloadCancel = null;
+      }
     }
+    // 循环未提前返回时必然已记录最后一次失败，这里解除可空性。
+    final Object failure = lastFailure as Object;
+    final StackTrace stack = lastStack as StackTrace;
+    _localFailure('Downloading update failed', failure, stack);
+    throw failure;
   }
 
   Future<void> _install(_UpdateDownload download) async {
@@ -838,7 +908,6 @@ class _ReleaseDialog extends StatelessWidget {
               ),
               const SizedBox(height: 8),
               Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
                   Flexible(
                     child: TextButton.icon(
@@ -871,7 +940,7 @@ class _ReleaseDialog extends StatelessWidget {
                       ),
                     ),
                   ),
-                  const SizedBox(width: 6),
+                  const Spacer(),
                   Flexible(
                     child: TextButton(
                       onPressed: () {
@@ -895,12 +964,6 @@ class _ReleaseDialog extends StatelessWidget {
                       ),
                     ),
                   ),
-                ],
-              ),
-              const SizedBox(height: 2),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.end,
-                children: [
                   TextButton(
                     onPressed: () {
                       AppLog.instance.trace(
@@ -910,7 +973,7 @@ class _ReleaseDialog extends StatelessWidget {
                     },
                     style: TextButton.styleFrom(
                       foregroundColor: palette.textSecondary,
-                      padding: const EdgeInsets.symmetric(horizontal: 14),
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
                       minimumSize: const Size(0, 40),
                       tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                       textStyle: smallText.copyWith(fontSize: 13.5),

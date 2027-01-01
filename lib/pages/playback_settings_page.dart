@@ -468,7 +468,7 @@ class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
                 ),
               ),
               actions: [
-                TextButton(
+                OutlinedButton(
                   onPressed: () {
                     AppLog.instance.trace(
                       'lib/pages/playback_settings_page.dart::_PlaybackSettingsPageState._getSkipRecommendation.closure#1.closure#4.closure#1',
@@ -922,7 +922,7 @@ class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
             title: const Text('上传收听进度？'),
             content: const Text('开启后会向当前账号上传在线播放和本地播放进度。'),
             actions: [
-              TextButton(
+              OutlinedButton(
                 onPressed: () {
                   AppLog.instance.trace(
                     "lib/pages/playback_settings_page.dart::_PlaybackSettingsPageState._sync.closure#1.closure#1",
@@ -1030,74 +1030,6 @@ class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
     });
   }
 
-  Future<void> _downloadOption(String key, bool value) {
-    AppLog.instance.trace(
-      "lib/pages/playback_settings_page.dart::_PlaybackSettingsPageState._downloadOption",
-    );
-    return AppLog.instance.runWithErrorScope(() async {
-      AppLog.instance.trace(
-        "lib/pages/playback_settings_page.dart::_PlaybackSettingsPageState._downloadOption.closure#1",
-      );
-
-      if (_busy) return;
-      setState(() {
-        AppLog.instance.trace(
-          "lib/pages/playback_settings_page.dart::_PlaybackSettingsPageState._downloadOption.closure#1.closure#1",
-        );
-
-        _busy = true;
-        _error = null;
-      });
-      try {
-        await widget.runtime.storage.transaction((state) {
-          AppLog.instance.trace(
-            "lib/pages/playback_settings_page.dart::_PlaybackSettingsPageState._downloadOption.closure#1.closure#2",
-          );
-
-          final download = (state['settings'] as Map).putIfAbsent(
-            'download',
-            () {
-              AppLog.instance.trace(
-                "lib/pages/playback_settings_page.dart::_PlaybackSettingsPageState._downloadOption.closure#1.closure#2.closure#1",
-              );
-              return <String, dynamic>{};
-            },
-          ) as Map;
-          download[key] = value;
-        });
-        widget.runtime.changed();
-      } catch (error, stack) {
-        if (!(error is StorageException &&
-                const {'too_large', 'secret_in_state'}.contains(error.code)) &&
-            !AppLog.instance.errorWasRecorded(error)) {
-          AppLog.instance.write(
-            AppLogLevel.error,
-            'settings',
-            'Saving playback download option failed',
-            error: error,
-            stackTrace: stack,
-            promptUser: true,
-          );
-        }
-        if (mounted)
-          setState(() {
-            AppLog.instance.trace(
-              "lib/pages/playback_settings_page.dart::_PlaybackSettingsPageState._downloadOption.closure#1.closure#3",
-            );
-            _error = '设置保存失败';
-          });
-      } finally {
-        if (mounted)
-          setState(() {
-            AppLog.instance.trace(
-              "lib/pages/playback_settings_page.dart::_PlaybackSettingsPageState._downloadOption.closure#1.closure#4",
-            );
-            _busy = false;
-          });
-      }
-    });
-  }
-
   @override
   Widget build(BuildContext context) {
     AppLog.instance.trace(
@@ -1113,7 +1045,6 @@ class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
     } on FormatException catch (error) {
       return Center(child: Text('播放设置无效：${error.message}'));
     }
-    final download = _settings['download'] as Map? ?? const {};
     final content = SafeArea(
       top: false,
       child: Center(
@@ -1413,34 +1344,7 @@ class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
                     onTap: _busy ? null : _retryHistory,
                   ),
                 ]),
-                _section('下载与定时', [
-                  SwitchListTile(
-                    title: const Text('暂停播放时也暂停当前下载'),
-                    value: download['pauseDownloadWithPlayback'] == true,
-                    onChanged: _busy
-                        ? null
-                        : (value) {
-                            AppLog.instance.trace(
-                              "lib/pages/playback_settings_page.dart::_PlaybackSettingsPageState.build.closure#1.closure#4",
-                            );
-                            _downloadOption('pauseDownloadWithPlayback', value);
-                          },
-                  ),
-                  SwitchListTile(
-                    title: const Text('定时结束后继续下载'),
-                    value: download['continueDownloadAfterSleep'] == true,
-                    onChanged: _busy
-                        ? null
-                        : (value) {
-                            AppLog.instance.trace(
-                              "lib/pages/playback_settings_page.dart::_PlaybackSettingsPageState.build.closure#1.closure#5",
-                            );
-                            _downloadOption(
-                              'continueDownloadAfterSleep',
-                              value,
-                            );
-                          },
-                  ),
+                _section('定时', [
                   ListTile(
                     title: const Text('定时关闭偏好'),
                     trailing: const Icon(Icons.timer_outlined),
@@ -2362,7 +2266,7 @@ class _SleepTimerPageState extends State<_SleepTimerPage> {
                             onPressed: _saving ? null : _cancelTimer,
                             child: const Text('取消定时'),
                           ),
-                        TextButton(
+                        OutlinedButton(
                           onPressed: _saving
                               ? null
                               : () {
