@@ -47,7 +47,7 @@
 
 ## 下载与构建
 
-前往 [Releases](https://github.com/lldxwn/xiniulaya/releases) 下载最新版 Android ARM64 安装包。
+前往 [Releases](https://github.com/lldxwn/xiniulaya/releases) 下载最新版 Android 安装包（ARM64 与 ARMv7），以及 macOS 安装包（Apple 芯片与 Intel 芯片分别提供）。
 
 需要 Flutter 3.47.9（Dart 3.13.7）及 Android SDK：
 
@@ -56,6 +56,13 @@ flutter pub get --enforce-lockfile
 bash tool/build_android_media.sh
 flutter build apk --release --split-per-abi --no-pub
 ```
+
+macOS 版本通过 GitHub Actions 的 macOS 运行器分别构建：
+
+- Apple 芯片版：`xiniulaya-<版本>-macos-arm64.zip`
+- Intel 芯片版：`xiniulaya-<版本>-macos-x86_64.zip`
+
+工作流会从仓库内锁定的源码编译随附的 FFmpeg / FFprobe，并分别放入应用包。产物使用临时签名，未做 Apple 开发者签名与公证，首次打开需在“系统设置 → 隐私与安全性”中放行，或执行 `xattr -dr com.apple.quarantine` 去除隔离属性。
 
 Windows 构建说明见 `licenses/native/SOURCE-MATERIALS-INCOMPLETE.txt`。
 
