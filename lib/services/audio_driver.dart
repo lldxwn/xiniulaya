@@ -178,8 +178,14 @@ class MediaKitAudioDriver implements AudioDriver {
     if (_closed) throw StateError('播放器已关闭');
     MediaKit.ensureInitialized();
     // Use mpv's default pitch correction when setRate changes playback speed.
+    // demuxer-max-bytes / demuxer-max-back-bytes 都取自 bufferSize；默认 32MB
+    // 各一份（合计约 64MB）。本应用的 mpv 只读磁盘缓存文件，在线下载由
+    // AudioCache 负责，纯音频场景 8MB 绰绰有余，显著降低常驻内存。
     final player = Player(
-      configuration: const PlayerConfiguration(title: 'XMPlus'),
+      configuration: const PlayerConfiguration(
+        title: 'XMPlus',
+        bufferSize: 8 * 1024 * 1024,
+      ),
     );
     _player = player;
     _subscriptions.addAll([

@@ -397,6 +397,9 @@ class _PlayerPanelState extends State<PlayerPanel> {
   bool _wasLandscape = false;
   bool _landscapeChromeVisible = false;
   Timer? _chromeHideTimer;
+  // 桌面端鼠标悬停显示顶栏的独立收起计时器与抑制标记。
+  Timer? _hoverHideTimer;
+  bool _hoverSuppressShow = false;
   double _manuscriptFontSize = kDefaultManuscriptFontSize;
   bool _fontPanelOpen = false;
   Timer? _fontSaveTimer;
@@ -553,9 +556,12 @@ class _PlayerPanelState extends State<PlayerPanel> {
   }
 
   /// 横屏时顶部切换栏默认隐藏，点击画面显示，几秒后自动收起。
+  /// 桌面端额外支持鼠标悬停顶部热区显示（见 _handleChromeHover）。
   void _toggleLandscapeChrome() {
     if (!widget.expanded) return;
     if (_landscapeChromeVisible) {
+      // 点击隐藏后，鼠标仍停留在热区内不应立刻被悬停逻辑重新拉起。
+      _hoverSuppressShow = true;
       _hideLandscapeChrome();
       return;
     }
@@ -580,6 +586,44 @@ class _PlayerPanelState extends State<PlayerPanel> {
     if (_landscapeChromeVisible && mounted) {
       setState(() => _landscapeChromeVisible = false);
     }
+  }
+
+  /// 桌面端：鼠标在顶部热区内移动时显示顶栏并保持常显，
+  /// 离开热区或移出窗口后短暂延迟收起。触屏不会产生悬停事件，
+  /// 移动端行为不受影响。
+  void _handleChromeHover(PointerHoverEvent event) {
+    if (!widget.expanded) return;
+    if (MediaQuery.orientationOf(context) != Orientation.landscape) return;
+    if (!_desktopKeyboard) return;
+    final topBarHeight = 46.0;
+    final inZone = event.localPosition.dy <= topBarHeight + 24;
+    if (inZone) {
+      _hoverHideTimer?.cancel();
+      if (_hoverSuppressShow) return;
+      if (!_landscapeChromeVisible) {
+        _showLandscapeChrome();
+      } else {
+        // 悬停期间顶栏保持常显，覆盖点击路径的 3 秒自动收起。
+        _chromeHideTimer?.cancel();
+      }
+    } else {
+      _hoverSuppressShow = false;
+      _scheduleHoverHide();
+    }
+  }
+
+  void _handleChromeHoverExit() {
+    _hoverSuppressShow = false;
+    _scheduleHoverHide();
+  }
+
+  void _scheduleHoverHide() {
+    if (!_landscapeChromeVisible) return;
+    _hoverHideTimer?.cancel();
+    _hoverHideTimer = Timer(const Duration(milliseconds: 500), () {
+      if (!mounted) return;
+      setState(() => _landscapeChromeVisible = false);
+    });
   }
 
   void _syncSystemUi() {
@@ -656,6 +700,8 @@ class _PlayerPanelState extends State<PlayerPanel> {
     _fontSaveTimer?.cancel();
     _chromeHideTimer?.cancel();
     _chromeHideTimer = null;
+    _hoverHideTimer?.cancel();
+    _hoverHideTimer = null;
 
     unawaited(_progressChanges?.cancel());
     _runtime.removeListener(_favoriteContextChanged);
@@ -4349,8 +4395,13 @@ class _PlayerPanelState extends State<PlayerPanel> {
           onTap: landscape ? _toggleLandscapeChrome : null,
           child: _paneArea(),
         );
+        // 桌面端鼠标悬停顶部热区自动显示顶栏；MouseRegion 包在最外层，
+        // 保证顶栏被 IgnorePointer 放行或拦截时悬停跟踪都持续有效。
         return _withKeyboard(
-          Scaffold(
+          MouseRegion(
+            onHover: _handleChromeHover,
+            onExit: (_) => _handleChromeHoverExit(),
+            child: Scaffold(
             extendBodyBehindAppBar: true,
             appBar: landscape
                 ? PreferredSize(
@@ -4396,6 +4447,7 @@ class _PlayerPanelState extends State<PlayerPanel> {
                 ),
               ),
             ),
+          ),
           ),
         );
       },

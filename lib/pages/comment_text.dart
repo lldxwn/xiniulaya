@@ -37,6 +37,8 @@ class CommentText extends StatelessWidget {
                 width: 22,
                 height: 22,
                 fit: BoxFit.contain,
+                // 表情图按 2x 显示尺寸解码，避免按原图分辨率解码浪费内存。
+                cacheWidth: 44,
                 semanticLabel: label,
                 errorBuilder: (context, error, stack) {
                   AppLog.instance.trace(

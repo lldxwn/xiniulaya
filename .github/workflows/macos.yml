@@ -88,8 +88,14 @@ jobs:
           done < <(find "$APP" -type f -print0)
           codesign --force --sign - "$APP/Contents/MacOS/tools/ffmpeg/ffmpeg"
           codesign --force --sign - "$APP/Contents/MacOS/tools/ffmpeg/ffprobe"
-          codesign --force --deep --sign - "$APP"
+          # 必须显式带回权利：不带 --entitlements 的重签会把 Xcode 构建时
+          # 嵌入的 user-selected 权利剥掉，导致备份导入导出报
+          # ENTITLEMENT_NOT_FOUND（v1.5.41 教训）。
+          codesign --force --deep --sign - --entitlements macos/Runner/Release.entitlements "$APP"
           codesign --verify --deep --strict --verbose=2 "$APP"
+          # 发行前硬校验：签名里的权利槽必须包含备份所需的两条权利。
+          codesign -d --entitlements - "$APP" 2>&1 | grep -q "com.apple.security.files.user-selected.read-write" \
+            || { echo "Entitlements missing from final signature" >&2; exit 1; }
           du -sh "$APP"
 
       - name: Package

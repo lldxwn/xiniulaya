@@ -91,6 +91,13 @@ class _MyAppState extends State<MyApp>
 
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    // 收紧全局图片缓存：Flutter 默认上限 100MB，封面场景用不到这么多。
+    // 桌面端常驻时间长给 50MB，移动端 30MB；被挤出的图片可从磁盘封面
+    // 缓存即时重解码，不触发网络请求。
+    PaintingBinding.instance.imageCache.maximumSizeBytes =
+        (Platform.isWindows || Platform.isMacOS || Platform.isLinux)
+        ? 50 << 20
+        : 30 << 20;
     widget.runtime.requestExit = () {
       AppLog.instance.trace("lib/app.dart::_MyAppState.initState.closure#2");
       return onCloseRequested(explicitExit: true);
@@ -642,6 +649,12 @@ class _MyAppState extends State<MyApp>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       widget.runtime.onResumed();
+    }
+    // 退到后台/最小化时清空已解码图片缓存，压低常驻内存；
+    // 前台仍在使用的图片由组件自身持有引用，重新进入时按需重解码。
+    if (state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.paused) {
+      PaintingBinding.instance.imageCache.clear();
     }
   }
 

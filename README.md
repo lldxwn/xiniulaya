@@ -72,6 +72,10 @@ Windows 构建说明见 `licenses/native/SOURCE-MATERIALS-INCOMPLETE.txt`。
 
 完整记录见 [CHANGELOG.md](CHANGELOG.md)。
 
+### v1.5.42
+
+- 修复 macOS 恢复备份仍报权限错误（云端打包重签名剥离权利）；桌面端播放页支持鼠标悬停显示顶栏；收紧音频解码缓冲与图片缓存上限，降低内存占用。
+
 ### v1.5.41
 
 - 修复 macOS 备份导入导出、应用图标白框、应用名称与 Intel 芯片版文字错乱；播放页顶栏改回默认隐藏、点击显示；新增 Windows 版构建。
