@@ -288,7 +288,10 @@ class _PlaybackModeButtonState extends State<PlaybackModeButton> {
           AppLog.instance.trace(
             "lib/pages/playback_mode_control.dart::_PlaybackModeButtonState.build.closure#1.closure#1",
           );
-          showPlaybackModeSheet(context, widget.runtime);
+          // 再点一次同一按钮＝收回模式面板（LocalPanelSession 开关交互）。
+          LocalPanelSession.toggle('mode', () async {
+            await showPlaybackModeSheet(context, widget.runtime);
+          });
         };
         if (widget.showLabel) {
           // 工具格只负责「当前是什么模式」，不做选中态：

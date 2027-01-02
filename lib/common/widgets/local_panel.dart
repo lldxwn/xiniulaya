@@ -1,3 +1,4 @@
+import 'dart:async' show unawaited;
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
@@ -6,6 +7,52 @@ import 'package:flutter/material.dart';
 import "../../services/app_log.dart";
 import "../theme.dart";
 import "app_navigator.dart";
+
+/// 同一组快捷按钮共享的面板会话协调器。
+///
+/// 交互约定：同一按钮再次点击＝收起面板；面板开着时点击其他按钮＝
+/// 先收起旧面板再弹新的。按钮包括底栏的倍速、顺序模式、片头片尾、列表。
+abstract final class LocalPanelSession {
+  static Future<void>? _active;
+  static String? _kind;
+
+  static void toggle(String kind, Future<void> Function() open) {
+    AppLog.instance.trace(
+      "lib/common/widgets/local_panel.dart::LocalPanelSession.toggle",
+    );
+    if (_kind == kind && _active != null) {
+      _close();
+      return;
+    }
+    _close();
+    final panel = open();
+    _active = panel;
+    _kind = kind;
+    unawaited(
+      panel.whenComplete(() {
+        if (identical(_active, panel)) {
+          _active = null;
+          _kind = null;
+        }
+      }),
+    );
+  }
+
+  /// 只收起栈顶恰好是我们面板的那一层；栈顶不是面板时是安全空操作，
+  /// 不会误伤其他路由（与旧会话的裸 pop 相比没有误 pop 的竞态）。
+  static void _close() {
+    _active = null;
+    _kind = null;
+    final navigator = appNavigatorKey.currentState;
+    if (navigator == null) return;
+    var popped = false;
+    navigator.popUntil((route) {
+      if (popped) return true;
+      popped = route.settings.name == kLocalPanelRouteName;
+      return !popped;
+    });
+  }
+}
 
 /// Keeps short player tasks over the current page on both phones and desktops.
 Future<T?> showLocalPanel<T>({
@@ -123,6 +170,7 @@ Future<T?> showLocalPanel<T>({
       DialogRoute<T>(
         context: context,
         themes: themes,
+        settings: const RouteSettings(name: kLocalPanelRouteName),
         barrierColor: colors.scrim.withValues(alpha: dark ? .34 : .18),
         barrierDismissible: true,
         barrierLabel:
@@ -169,6 +217,7 @@ Future<T?> showLocalPanel<T>({
     context: context,
     useRootNavigator: true,
     isScrollControlled: true,
+    routeSettings: const RouteSettings(name: kLocalPanelRouteName),
     sheetAnimationStyle: animationStyle,
     // Drag dismissal calls pop directly and bypasses forms' saving PopScopes.
     enableDrag: false,

@@ -1021,7 +1021,12 @@ class _PlayerRouteObserver extends NavigatorObserver with ChangeNotifier {
       AppLog.instance.trace(
         'lib/app.dart::_PlayerRouteObserver.hasPopup.get.closure#1',
       );
-      return route is PopupRoute && route.isActive;
+      // showLocalPanel 弹出的面板是轻量弹层，不算阻断式弹窗：
+      // 面板开着时 dock 播放条必须保持可点击，否则“列表”按钮的
+      // 开关交互（再点一次收回）会被 AbsorbPointer 吞掉点击。
+      return route is PopupRoute &&
+          route.isActive &&
+          route.settings.name != kLocalPanelRouteName;
     });
   }
 

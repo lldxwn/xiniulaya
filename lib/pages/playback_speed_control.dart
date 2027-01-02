@@ -96,11 +96,14 @@ class _PlaybackSpeedControlState extends State<PlaybackSpeedControl> {
         AppLog.instance.trace(
           "lib/pages/playback_speed_control.dart::_PlaybackSpeedControlState.build.closure#4.closure#1",
         );
-        showPlaybackSpeedPanel(
-          context,
-          widget.runtime,
-          albumId: widget.albumId,
-        );
+        // 再点一次同一按钮＝收回倍速面板（LocalPanelSession 开关交互）。
+        LocalPanelSession.toggle('speed', () async {
+          await showPlaybackSpeedPanel(
+            context,
+            widget.runtime,
+            albumId: widget.albumId,
+          );
+        });
       },
     );
   }
