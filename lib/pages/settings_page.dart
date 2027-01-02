@@ -1094,12 +1094,18 @@ class _AboutSettings extends StatelessWidget {
               title: '应用更新',
               child: Column(
                 children: [
-                  SwitchListTile.adaptive(
+                  ListTile(
                     contentPadding: EdgeInsets.zero,
-                    title: const Text('启动时自动检查更新'),
-                    subtitle: const Text('不会自动下载或安装'),
-                    value: updates.autoCheck,
-                    onChanged: updates.setAutoCheck,
+                    leading: const Icon(Icons.update_outlined),
+                    title: const Text('应用更新'),
+                    subtitle: const Text(
+                      '启动时自动检查更新，不会自动下载或安装',
+                    ),
+                    trailing: Switch.adaptive(
+                      value: updates.autoCheck,
+                      onChanged: updates.setAutoCheck,
+                    ),
+                    onTap: () => updates.setAutoCheck(!updates.autoCheck),
                   ),
                   ListTile(
                     contentPadding: EdgeInsets.zero,
