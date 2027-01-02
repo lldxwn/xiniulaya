@@ -18,7 +18,8 @@ namespace {
 constexpr wchar_t kInstanceName[] =
     L"Local\\XMPlus.1A36E85E-8FF7-4C18-9874-94C85A0F41BD.";
 constexpr wchar_t kWindowClass[] = L"FLUTTER_RUNNER_WIN32_WINDOW";
-constexpr wchar_t kWindowTitle[] = L"XMPlus";
+// UTF-16 转义书写“喜牛拉雅”，避免 MSVC 源码编码差异导致乱码。
+constexpr wchar_t kWindowTitle[] = L"\u559C\u725B\u62C9\u96C5";
 constexpr DWORD kStartupWaitMs = 15000;
 using UniqueHandle = std::unique_ptr<void, decltype(&::CloseHandle)>;
 

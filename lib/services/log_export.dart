@@ -34,7 +34,7 @@ Future<Uri?> exportLogSession(LogSession session, {bool Function()? canStart}) {
     if (p.basename(name) != name ||
         name.contains('/') ||
         name.contains(r'\') ||
-        !RegExp(r'^XMPlus-\d+-\d+-[A-Za-z0-9_-]+\.log$').hasMatch(name)) {
+        !RegExp(r'^(?:XMPlus|Xiniulaya)-\d+-\d+-[A-Za-z0-9_-]+\.log$').hasMatch(name)) {
       throw ArgumentError.value(name, 'fileName', '日志文件名无效');
     }
     final snapshot = await log.snapshot(name);

@@ -204,7 +204,7 @@ class _BackupPageState extends State<BackupPage> {
       if (!_operationActive) return;
       final date = DateTime.now().toIso8601String().substring(0, 10);
       final saved = await FilePicker.saveFile(
-        fileName: 'XMPlus-$date${includeAccount ? '-含账号' : ''}.zip',
+        fileName: 'Xiniulaya-$date${includeAccount ? '-含账号' : ''}.zip',
         bytes: Uint8List.fromList(bytes),
         mimeType: 'application/zip',
         dialogTitle: '保存备份',

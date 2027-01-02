@@ -888,7 +888,7 @@ class AudioCache {
           ? _rangeValidator
           : null;
       diagnostic.requestHeaders = {
-        HttpHeaders.userAgentHeader: 'XMPlus/1.0',
+        HttpHeaders.userAgentHeader: 'Xiniulaya/1.0',
         HttpHeaders.acceptHeader: 'audio/*, application/octet-stream',
         HttpHeaders.acceptEncodingHeader: 'identity',
         HttpHeaders.rangeHeader: 'bytes=$start-$end',
@@ -920,7 +920,7 @@ class AudioCache {
       request.followRedirects = false;
       // Deliberately ignore ResolvedAudio.headers. API cookies, x-tk and all other
       // identity headers must never reach either a CDN or its redirect target.
-      request.headers.set(HttpHeaders.userAgentHeader, 'XMPlus/1.0');
+      request.headers.set(HttpHeaders.userAgentHeader, 'Xiniulaya/1.0');
       request.headers.set(
         HttpHeaders.acceptHeader,
         'audio/*, application/octet-stream',

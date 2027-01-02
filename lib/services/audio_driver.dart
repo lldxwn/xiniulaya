@@ -183,7 +183,7 @@ class MediaKitAudioDriver implements AudioDriver {
     // AudioCache 负责，纯音频场景 8MB 绰绰有余，显著降低常驻内存。
     final player = Player(
       configuration: const PlayerConfiguration(
-        title: 'XMPlus',
+        title: '喜牛拉雅',
         bufferSize: 8 * 1024 * 1024,
       ),
     );

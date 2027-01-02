@@ -84,13 +84,13 @@ BEGIN
     BEGIN
         BLOCK "040904e4"
         BEGIN
-            VALUE "CompanyName", "XMPlus contributors" "\0"
-            VALUE "FileDescription", "XMPlus" "\0"
+            VALUE "CompanyName", "Xiniulaya contributors" "\0"
+            VALUE "FileDescription", "Xiniulaya" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
-            VALUE "InternalName", "XMPlus" "\0"
-            VALUE "LegalCopyright", "Copyright (C) 2026 XMPlus contributors." "\0"
-            VALUE "OriginalFilename", "XMPlus.exe" "\0"
-            VALUE "ProductName", "XMPlus" "\0"
+            VALUE "InternalName", "Xiniulaya" "\0"
+            VALUE "LegalCopyright", "Copyright (C) 2026 Xiniulaya contributors." "\0"
+            VALUE "OriginalFilename", "xiniulaya.exe" "\0"
+            VALUE "ProductName", "Xiniulaya" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END
     END

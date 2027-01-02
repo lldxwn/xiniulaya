@@ -593,6 +593,32 @@ class AppRuntime extends ChangeNotifier {
   static const _storagePermissionMessage =
       '需要开启“所有文件访问权限”才能将音频保存到系统下载目录，请重试并允许授权';
 
+  /// 桌面端默认下载根目录：统一为 Xiniulaya；旧版留下的 XMPlus 目录
+  /// 自动整体改名迁移，失败（如目录被占用）则继续沿用旧目录，避免
+  /// 已下载内容“消失”。
+  Future<Directory> _createDefaultDownloadRoot(Directory parent) async {
+    AppLog.instance.trace(
+      'lib/services/app_runtime.dart::AppRuntime._createDefaultDownloadRoot',
+    );
+    final legacy = Directory(p.join(parent.path, 'XMPlus'));
+    final target = Directory(p.join(parent.path, 'Xiniulaya'));
+    if (!target.existsSync() && legacy.existsSync()) {
+      try {
+        await legacy.rename(target.path);
+      } catch (error, stack) {
+        AppLog.instance.write(
+          AppLogLevel.warning,
+          'download',
+          'Migrating legacy desktop download directory failed',
+          error: error,
+          stackTrace: stack,
+        );
+        return legacy;
+      }
+    }
+    return target.create(recursive: true);
+  }
+
   Future<String?> _legacyAndroidDownloadRoot() async {
     try {
       final parent = await getExternalStorageDirectory();
@@ -794,8 +820,7 @@ class AppRuntime extends ChangeNotifier {
               await getApplicationSupportDirectory()
         : await getDownloadsDirectory() ??
               await getApplicationDocumentsDirectory();
-    final directory = await Directory(p.join(parent.path, 'XMPlus'))
-        .create(recursive: true);
+    final directory = await _createDefaultDownloadRoot(parent);
     await storage.transaction((state) {
       AppLog.instance.trace(
         "lib/services/app_runtime.dart::AppRuntime.downloadRoot.closure#1",

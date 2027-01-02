@@ -24,7 +24,7 @@ class AndroidPlatform {
         "lib/services/android_platform.dart::AndroidPlatform.exportLogSnapshot.closure#1",
       );
 
-      if (!RegExp(r'^XMPlus-[A-Za-z0-9_-]+\.log$').hasMatch(fileName)) {
+      if (!RegExp(r'^(?:XMPlus|Xiniulaya)-[A-Za-z0-9_-]+\.log$').hasMatch(fileName)) {
         throw const FormatException('日志文件名无效');
       }
       if (snapshot.tailLength > 1024 * 1024) {
@@ -43,7 +43,7 @@ class AndroidPlatform {
         if (snapshot.totalBytes > snapshot.length + header.length) {
           final cache = await getTemporaryDirectory();
           tail = File(
-            p.join(cache.path, 'xmplus-log-export-${const Uuid().v4()}.tmp'),
+            p.join(cache.path, 'xiniulaya-log-export-${const Uuid().v4()}.tmp'),
           );
           await tail.create(exclusive: true);
           tailCreated = true;

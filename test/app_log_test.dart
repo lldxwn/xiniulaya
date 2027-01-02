@@ -29,7 +29,10 @@ void main() {
     final names = dir
         .listSync()
         .map((entity) => entity.path.split('/').last)
-        .where((name) => name.startsWith('XMPlus-'))
+        .where(
+          (name) =>
+              name.startsWith('XMPlus-') || name.startsWith('Xiniulaya-'),
+        )
         .toList();
     expect(names.length, 4);
     expect(names.where((name) => name.contains('-old')).toList()..sort(), [

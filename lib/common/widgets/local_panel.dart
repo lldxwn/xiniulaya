@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 
 import "../../services/app_log.dart";
 import "../theme.dart";
+import "app_navigator.dart";
 
 /// Keeps short player tasks over the current page on both phones and desktops.
 Future<T?> showLocalPanel<T>({
@@ -107,42 +108,61 @@ Future<T?> showLocalPanel<T>({
       maxPanelWidth,
     );
     final panelHeight = math.min(height, maxPanelHeight);
-    return showDialog<T>(
-      context: context,
-      barrierColor: colors.scrim.withValues(alpha: dark ? .34 : .18),
-      animationStyle: animationStyle,
-      builder: (context) {
-        AppLog.instance.trace(
-          "lib/common/widgets/local_panel.dart::showLocalPanel.closure#1",
-        );
-        return Dialog(
-          alignment: Alignment.centerRight,
-          insetPadding: inset,
-          elevation: 16,
-          shadowColor: colors.shadow.withValues(alpha: dark ? .32 : .14),
-          surfaceTintColor: Colors.transparent,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(18),
-            side: BorderSide(color: colors.outlineVariant),
-          ),
-          clipBehavior: Clip.antiAlias,
-          constraints: BoxConstraints(maxWidth: panelWidth),
-          child: heightListenable == null
-              ? SizedBox(
-                  width: panelWidth,
-                  height: panelHeight,
-                  child: frame(context),
-                )
-              : ValueListenableBuilder<double>(
-                  valueListenable: heightListenable,
-                  builder: (context, value, _) => SizedBox(
+    // 桌面端底栏播放器不在 Navigator 子树内，showDialog→Navigator.of 会
+    // 空指针崩溃；找不到祖先时用根导航器兜底，直接压入弹窗路由。
+    final navigator =
+        Navigator.maybeOf(context) ?? appNavigatorKey.currentState;
+    if (navigator == null) {
+      throw StateError('showLocalPanel: no Navigator available');
+    }
+    final themes = InheritedTheme.capture(
+      from: context,
+      to: navigator.context,
+    );
+    return navigator.push<T>(
+      DialogRoute<T>(
+        context: context,
+        themes: themes,
+        barrierColor: colors.scrim.withValues(alpha: dark ? .34 : .18),
+        barrierDismissible: true,
+        barrierLabel:
+            MaterialLocalizations.of(context).modalBarrierDismissLabel,
+        useSafeArea: true,
+        traversalEdgeBehavior: TraversalEdgeBehavior.closedLoop,
+        animationStyle: animationStyle,
+        builder: (context) {
+          AppLog.instance.trace(
+            "lib/common/widgets/local_panel.dart::showLocalPanel.closure#1",
+          );
+          return Dialog(
+            alignment: Alignment.centerRight,
+            insetPadding: inset,
+            elevation: 16,
+            shadowColor: colors.shadow.withValues(alpha: dark ? .32 : .14),
+            surfaceTintColor: Colors.transparent,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(18),
+              side: BorderSide(color: colors.outlineVariant),
+            ),
+            clipBehavior: Clip.antiAlias,
+            constraints: BoxConstraints(maxWidth: panelWidth),
+            child: heightListenable == null
+                ? SizedBox(
                     width: panelWidth,
-                    height: math.min(value, maxPanelHeight),
+                    height: panelHeight,
                     child: frame(context),
+                  )
+                : ValueListenableBuilder<double>(
+                    valueListenable: heightListenable,
+                    builder: (context, value, _) => SizedBox(
+                      width: panelWidth,
+                      height: math.min(value, maxPanelHeight),
+                      child: frame(context),
+                    ),
                   ),
-                ),
-        );
-      },
+          );
+        },
+      ),
     );
   }
   return showModalBottomSheet<T>(

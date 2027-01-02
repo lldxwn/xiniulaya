@@ -33,10 +33,12 @@ class AppLog {
   static const recordBytesLimit = 256 * 1024;
   static const cookieReplacement = '[REDACTED COOKIE]';
   static final _ownedName = RegExp(
-    r'^XMPlus-(\d+)-(\d+)-([A-Za-z0-9_-]+)\.log$',
+    r'^(?:XMPlus|Xiniulaya)-(\d+)-(\d+)-([A-Za-z0-9_-]+)\.log$',
   );
   static final _safeId = RegExp(r'^[A-Za-z0-9_-]+$');
-  static final _exportName = RegExp(r'^XMPlus-export-[A-Za-z0-9_-]+\.log$');
+  static final _exportName = RegExp(
+    r'^(?:XMPlus|Xiniulaya)-export-[A-Za-z0-9_-]+\.log$',
+  );
   static final _urlPrefix = RegExp(r'^[A-Za-z][A-Za-z0-9+.-]*://');
   static final _formPrefix = RegExp(r'^[^=&\s]+=');
   static final _cookieHeader = RegExp(
@@ -198,7 +200,7 @@ class AppLog {
         throw const FormatException('Invalid log session ID');
       }
       _fileName =
-          'XMPlus-${_startedAt!.microsecondsSinceEpoch}-$_processId-$_sessionId.log';
+          'Xiniulaya-${_startedAt!.microsecondsSinceEpoch}-$_processId-$_sessionId.log';
       final root = _root;
       if (root != null) _file = File(p.join(root.path, _fileName!));
       await _prepareFile();
@@ -1052,7 +1054,7 @@ class AppLog {
   _freezeSnapshot(File source, int length) async {
     await _checkRoot();
     final frozen = File(
-      p.join(_root!.path, 'XMPlus-export-${const Uuid().v4()}.log'),
+      p.join(_root!.path, 'Xiniulaya-export-${const Uuid().v4()}.log'),
     );
     RandomAccessFile? input, output;
     var created = false, complete = false;

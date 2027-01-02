@@ -2419,11 +2419,23 @@ class _PlayerPanelState extends State<PlayerPanel> {
   ///
   /// The panel owns a ScrollController, so the sheet must not hand it the host
   /// page's primary controller.
+  ///
+  /// 进行中的列表面板会话：再次点击“列表”按钮时等同于点右上角叉号收起。
+  Future<void>? _queuePanel;
+
   void _queue() {
     AppLog.instance.trace(
       "lib/pages/player_panel.dart::_PlayerPanelState._queue",
     );
-    showLocalPanel<void>(
+    if (_queuePanel != null) {
+      AppLog.instance.trace(
+        "lib/pages/player_panel.dart::_PlayerPanelState._queue.toggle",
+      );
+      // 面板是模态的，期间根导航器栈顶必然是它本身，直接 pop 收起。
+      _navigator.pop();
+      return;
+    }
+    final panel = showLocalPanel<void>(
       context: _navigator.context,
       title: '播放列表',
       width: 560,
@@ -2439,6 +2451,12 @@ class _PlayerPanelState extends State<PlayerPanel> {
           ),
         );
       },
+    );
+    _queuePanel = panel;
+    unawaited(
+      panel.whenComplete(() {
+        _queuePanel = null;
+      }),
     );
   }
 

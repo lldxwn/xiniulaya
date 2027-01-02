@@ -13,6 +13,7 @@ import 'package:sentry_flutter/sentry_flutter.dart';
 import 'package:window_manager/window_manager.dart';
 
 import 'common/theme.dart';
+import 'common/widgets/app_navigator.dart';
 import 'common/widgets/app_toast.dart';
 import 'common/widgets/scroll_behavior.dart';
 import 'common/widgets/app_shutdown_overlay.dart';
@@ -43,7 +44,9 @@ class MyApp extends StatefulWidget {
 class _MyAppState extends State<MyApp>
     with WindowListener, WidgetsBindingObserver {
   late final _appearance = AppAppearance(widget.runtime.storage);
-  final _navigator = GlobalKey<NavigatorState>();
+  // 与 showLocalPanel 共用全局根导航器：桌面端底栏播放器不在 Navigator
+  // 子树内，弹窗需要通过这个 key 兜底。
+  final _navigator = appNavigatorKey;
   final _messenger = GlobalKey<ScaffoldMessengerState>();
   final _playerReturnTarget = GlobalKey(debugLabel: 'playerReturnTarget');
   final _playerRoutes = _PlayerRouteObserver();
