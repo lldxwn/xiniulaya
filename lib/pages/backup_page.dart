@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import '../common/theme.dart';
 import '../common/widgets/app_icon.dart';
 import '../common/widgets/app_controls.dart';
+import '../common/widgets/directory_picker.dart';
 import '../common/widgets/confirmation_dialog.dart';
 import '../models/xmly_models.dart';
 import '../services/account_service.dart';
@@ -270,9 +271,7 @@ class _BackupPageState extends State<BackupPage> {
         ))
           return;
         if (!_operationActive) return;
-        final selected = await FilePicker.getDirectoryPath(
-          dialogTitle: '选择新的下载目录',
-        );
+        final selected = await pickDirectory(context, title: '选择新的下载目录');
         if (selected == null || !_operationActive) return;
         replacements[oldRoot] = selected;
       }

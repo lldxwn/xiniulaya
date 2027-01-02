@@ -1,6 +1,5 @@
 import 'dart:ffi' show Abi;
 
-import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:package_info_plus/package_info_plus.dart';
@@ -10,6 +9,7 @@ import 'package:sentry_flutter/sentry_flutter.dart';
 import '../app.dart';
 import '../common/theme.dart';
 import '../common/widgets/app_icon.dart';
+import '../common/widgets/directory_picker.dart';
 import '../common/widgets/log_upload_prompt_host.dart';
 import '../storage/app_storage.dart';
 import '../storage/flutter_credential_store.dart';
@@ -216,7 +216,7 @@ class _StartupPageState extends State<StartupPage> {
       );
 
       try {
-        final value = await FilePicker.getDirectoryPath(dialogTitle: '选择资料目录');
+        final value = await pickDirectory(context, title: '选择资料目录');
         if (value != null && mounted) await _open(value);
       } catch (error, stack) {
         if (!AppLog.instance.errorWasRecorded(error)) {

@@ -1,11 +1,11 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
 import '../common/theme.dart';
 import '../common/widgets/app_controls.dart';
+import '../common/widgets/directory_picker.dart';
 import '../services/app_runtime.dart';
 import '../services/app_log.dart';
 import '../services/android_background_service.dart';
@@ -360,9 +360,7 @@ class _DownloadSettingsPageState extends State<DownloadSettingsPage>
       );
 
       try {
-        final directory = await FilePicker.getDirectoryPath(
-          dialogTitle: '选择下载目录',
-        );
+        final directory = await pickDirectory(context, title: '选择下载目录');
         if (directory != null && mounted)
           await _set('rootDirectory', directory);
       } catch (error, stack) {

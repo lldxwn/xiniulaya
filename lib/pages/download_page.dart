@@ -5,11 +5,11 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
-import 'package:file_picker/file_picker.dart';
 
 import '../common/account_label.dart';
 import '../common/theme.dart';
 import '../common/widgets/adaptive_text.dart';
+import '../common/widgets/directory_picker.dart';
 import '../common/widgets/app_empty_state.dart';
 import '../common/widgets/app_scrollbar.dart';
 import '../common/widgets/app_tab_button.dart';
@@ -1061,9 +1061,7 @@ class _DownloadPageState extends State<DownloadPage> {
       },
     );
     if (accepted != true) return;
-    final directory = await FilePicker.getDirectoryPath(
-      dialogTitle: '选择本任务的下载目录',
-    );
+    final directory = await pickDirectory(context, title: '选择本任务的下载目录');
     if (directory == null) return;
     await widget.runtime.relocateDownload(task.id, directory);
   }

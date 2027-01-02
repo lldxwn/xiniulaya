@@ -1097,7 +1097,7 @@ class _AboutSettings extends StatelessWidget {
                   ListTile(
                     contentPadding: EdgeInsets.zero,
                     leading: const Icon(Icons.update_outlined),
-                    title: const Text('应用更新'),
+                    title: const Text('版本更新'),
                     subtitle: const Text(
                       '启动时自动检查更新，不会自动下载或安装',
                     ),
