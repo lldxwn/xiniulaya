@@ -38,13 +38,17 @@
 
 ### 电脑端（macOS / Windows）
 
-| 播放页 | 跟读文稿 |
-| :---: | :---: |
-| <img src="docs/screenshots/desktop_player.png" width="420" alt="电脑端播放页"> | <img src="docs/screenshots/desktop_manuscript.png" width="420" alt="电脑端跟读文稿"> |
+| 播放页 |
+| :---: |
+| <img src="docs/screenshots/desktop_player.png" width="760" alt="电脑端播放页"> |
+
+| 跟读文稿 |
+| :---: |
+| <img src="docs/screenshots/desktop_manuscript.png" width="760" alt="电脑端跟读文稿"> |
 
 | 设置 |
 | :---: |
-| <img src="docs/screenshots/desktop_settings.png" width="420" alt="电脑端设置"> |
+| <img src="docs/screenshots/desktop_settings.png" width="760" alt="电脑端设置"> |
 
 电脑端与手机端共用同一套交互：播放页以大图封面居中、右侧信息与快捷操作分栏排布；文稿页以当前朗读行居中并逐字高亮，字号可通过右下角「Aa」调整、支持保持屏幕常亮；设置页采用左右分栏导航，内容区随窗口大小自适应；窗口最小化为底栏播放器后，可随时通过底栏按钮展开播放列表与快捷弹窗。
 
