@@ -4278,10 +4278,16 @@ class _PlayerPanelState extends State<PlayerPanel> {
                             : null,
                       ),
                     if (availableWidth >= 1080)
-                      PlaybackModeButton(runtime: _runtime),
+                      PlaybackModeButton(
+                        runtime: _runtime,
+                        size: 48,
+                        showLabel: true,
+                      ),
                     if (availableWidth >= 1200)
                       PlaybackSkipButton(
                         runtime: _runtime,
+                        size: 48,
+                        showLabel: true,
                         onPressed: _skipSegments,
                       ),
                     if (showProgress)
