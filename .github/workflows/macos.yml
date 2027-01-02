@@ -2,6 +2,16 @@ name: macOS Build
 
 on:
   workflow_dispatch:
+    inputs:
+      arch:
+        description: '构建架构：all=全部；x86_64=Intel；arm64=Apple Silicon'
+        required: false
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - x86_64
+          - arm64
 
 jobs:
   build-macos:
@@ -15,6 +25,8 @@ jobs:
           - runner: macos-15
             arch: arm64
             flutter-arch: arm64
+    # 按需只构建指定架构，避免每次都全量构建浪费 runner 时间。
+    if: ${{ inputs.arch == 'all' || inputs.arch == matrix.arch }}
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
