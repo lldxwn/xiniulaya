@@ -57,9 +57,45 @@
 - **视觉与交互重做**：底部导航升级为液态玻璃悬浮胶囊，支持按住选中指示器左右拖动切换「发现 / 书架」并带拉伸回弹动画；播放页顶栏透明并与封面背景融合；重做专辑评价页概览卡片、评分比例条与评论列表；搜索页分组精简为前 3 条并接入真实服务端热搜与搜索发现。
 - **稳定性与底层同步**：持续移植上游 XMPlus 正式版的稳定性修复，包括增量状态日志、原生 SHA-256 校验、整专辑重复下载任务合并、下载目录自动重建、Android 15/16 通知栏恢复播放与音频焦点处理；修复带时间戳签名的活动接口超时重试复用旧签名导致的参数错误；听时进度同步按账号退避，极验挑战与网络失败日志分类脱敏。
 
-## 下载与构建
+## 下载与版本选择
 
-前往 [Releases](https://github.com/lldxwn/xiniulaya/releases) 下载最新版 Android 安装包（ARM64 与 ARMv7）、macOS 安装包（Apple 芯片与 Intel 芯片分别提供）与 Windows 安装包（安装版、便携版）。
+前往 [Releases](https://github.com/lldxwn/xiniulaya/releases) 下载最新版本。各平台安装包如下，按表格选择适合自己的版本即可：
+
+### Android
+
+| 安装包 | 适用设备 | 说明 |
+| :-- | :-- | :-- |
+| `Xiniulaya-<版本>-android-arm64-v8a.apk` | 2017 年后发布的绝大多数手机 | **大多数用户选这个** |
+| `Xiniulaya-<版本>-android-armeabi-v7a.apk` | 较老的 32 位机型 | 仅在 arm64 包提示"无法解析/不兼容"时改选 |
+
+> 不确定手机架构时，直接先装 arm64 包；绝大多数现代手机都是 64 位。
+
+### macOS
+
+| 安装包 | 适用机型 | 判断方法 |
+| :-- | :-- | :-- |
+| `Xiniulaya-<版本>-macos-arm64.zip` | M1 / M2 / M3 等 Apple 芯片 Mac（2020 年底之后） | 点左上角  → 关于本机，"芯片"显示 Apple M 系列 |
+| `Xiniulaya-<版本>-macos-x86_64.zip` | Intel 芯片 Mac（2020 年底之前） | "处理器"显示 Intel Core |
+
+安装方式：解压后将 `喜牛拉雅.app` 拖入"应用程序"，覆盖旧版即完成升级（用户数据保留）。产物使用临时签名，未做 Apple 开发者签名与公证，首次打开需在"系统设置 → 隐私与安全性"中放行，或执行 `xattr -dr com.apple.quarantine` 去除隔离属性。
+
+### Windows
+
+| 安装包 | 大小 | 安装方式 | FFmpeg | 推荐场景 |
+| :-- | :-- | :-- | :-- | :-- |
+| `Xiniulaya-<版本>-windows-x64-setup.exe`（安装版） | 约 40 MB | 双击安装，自动创建开始菜单与卸载项 | ✅ 内置 | **大多数用户选这个** |
+| `Xiniulaya-<版本>-windows-x64-portable.zip`（便携版） | 约 54 MB | 解压即用，不写注册表 | ✅ 内置 | 免管理员权限、绿色使用或整目录拷贝携带 |
+| `Xiniulaya-<版本>-windows-x64-portable-no-ffmpeg.zip`（精简版） | 约 32 MB | 同便携版 | ❌ 不内置 | 已自备 FFmpeg、对体积敏感的高级用户 |
+
+三个包的核心程序与播放内核完全相同，播放、在线收听均走内置 mpv 播放器，不受 FFmpeg 影响。FFmpeg 仅用于下载后的媒体处理（音频转码、时长探测等）：精简版需在"设置 → 媒体设置"中手动指定系统内已安装的 ffmpeg.exe 路径，否则下载后的处理环节不可用，播放不受影响。
+
+Windows 产物未做代码签名，首次运行时 SmartScreen 会提示，点"更多信息"→"仍要运行"即可。
+
+### 校验完整性
+
+各平台的 `.sha256` 校验文件随 Release 一同提供，下载后可用 `sha256sum -c <文件>.sha256`（或 Windows 上的 `certutil -hashfile <文件> SHA256`）验证包完整性。
+
+## 从源码构建
 
 需要 Flutter 3.47.9（Dart 3.13.7）及 Android SDK：
 
@@ -74,9 +110,9 @@ macOS 版本通过 GitHub Actions 的 macOS 运行器分别构建，每个包只
 - Apple 芯片版：`xiniulaya-<版本>-macos-arm64.zip`
 - Intel 芯片版：`xiniulaya-<版本>-macos-x86_64.zip`
 
-工作流会从仓库内锁定的源码编译随附的 FFmpeg / FFprobe，并分别放入应用包。产物使用临时签名，未做 Apple 开发者签名与公证，首次打开需在“系统设置 → 隐私与安全性”中放行，或执行 `xattr -dr com.apple.quarantine` 去除隔离属性。
+工作流会从仓库内锁定的源码编译随附的 FFmpeg / FFprobe，并分别放入应用包。
 
-Windows 版本通过 GitHub Actions 的 Windows 运行器构建：先在 Linux 运行器上按锁定的源码编译 mpv 与 FFmpeg/FFprobe 运行库（运行时供给），再在 Windows 运行器上构建应用并打包为 `XMPlus-<版本>-windows-x64.zip`（便携版）与 `XMPlus-<版本>-windows-x64-setup.exe`（安装版）。产物未做代码签名，首次运行时 SmartScreen 会提示，点“更多信息”→“仍要运行”即可。
+Windows 版本通过 GitHub Actions 的 Windows 运行器构建：先在 Linux 运行器上按锁定的源码编译 mpv 与 FFmpeg/FFprobe 运行库（运行时供给），再在 Windows 运行器上构建应用并打包为安装版、便携版与精简版三种产物。
 
 Windows 构建说明见 `licenses/native/SOURCE-MATERIALS-INCOMPLETE.txt`。
 
