@@ -1308,13 +1308,10 @@ class _PlayerPanelState extends State<PlayerPanel> {
       ));
       body = manuscript.segments.isEmpty
           ? Center(
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 900),
-                child: ManuscriptReader(
-                  key: readerKey,
-                  manuscript: manuscript.content,
-                  showTitle: false,
-                ),
+              child: ManuscriptReader(
+                key: readerKey,
+                manuscript: manuscript.content,
+                showTitle: false,
               ),
             )
           : TimedManuscriptReader(
@@ -1375,7 +1372,11 @@ class _PlayerPanelState extends State<PlayerPanel> {
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
               child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 780),
+                // 卡片宽度随窗口自适应放大（上限 1200dp），桌面端不再
+                // 固定 780 导致两侧大片空白。
+                constraints: BoxConstraints(
+                  maxWidth: (constraints.maxWidth * 0.86).clamp(780.0, 1200.0),
+                ),
                 child: SizedBox.expand(
                   child: DecoratedBox(
                     decoration: cardDecoration,
