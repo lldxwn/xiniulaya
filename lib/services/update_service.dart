@@ -167,13 +167,17 @@ class UpdateRelease {
       "lib/services/update_service.dart::UpdateRelease.downloadUri",
     );
 
+    // 兼容历史与当前两套资产命名（小写比较）：
+    // - 旧短后缀：xiniulaya-<v>-arm64.apk / xiniulaya-<v>-armeabi-v7a.apk
+    // - 新全后缀：xiniulaya-<v>-android-arm64-v8a.apk 等
+    String normalize(String name) => name.toLowerCase().replaceAll('_', '-');
     final suffixes = switch (platform) {
       'android' => [
         for (final abi in androidAbis)
           if (abi == 'arm64-v8a')
-            'arm64.apk'
+            ...['arm64.apk', 'android-arm64-v8a.apk']
           else if (const {'armeabi-v7a', 'x86_64'}.contains(abi))
-            '$abi.apk',
+            ...['$abi.apk', 'android-$abi.apk'],
       ],
       'windows-x64' => ['windows-x64-setup.exe'],
       _ => <String>[],
@@ -181,7 +185,7 @@ class UpdateRelease {
     for (final suffix in suffixes) {
       final name = 'xiniulaya-$version-$suffix';
       for (final asset in _assets) {
-        if (asset.name == name) return asset.uri;
+        if (normalize(asset.name) == name) return asset.uri;
       }
     }
     return page;
