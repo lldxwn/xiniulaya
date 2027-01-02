@@ -810,6 +810,57 @@ class _AccountPageState extends State<AccountPage> {
                             const SizedBox(width: 6),
                             tag('当前使用'),
                           ],
+                          if (!primary || !active) ...[
+                            const SizedBox(width: 6),
+                            Flexible(
+                              child: Tooltip(
+                                message: primary ? '切回主账号' : '设为主账号',
+                                child: InkWell(
+                                  borderRadius: BorderRadius.circular(4),
+                                  onTap: _busy
+                                      ? null
+                                      : () {
+                                          AppLog.instance.trace(
+                                            "lib/pages/account_page.dart::_AccountPageState._account.closure#5",
+                                          );
+                                          _run(() {
+                                            AppLog.instance.trace(
+                                              "lib/pages/account_page.dart::_AccountPageState._account.closure#5.closure#1",
+                                            );
+                                            return widget.accounts.setPrimary(
+                                              identity,
+                                            );
+                                          });
+                                        },
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 6,
+                                      vertical: 2,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      border: Border.all(
+                                        color: palette.accent.withValues(
+                                          alpha: 0.55,
+                                        ),
+                                      ),
+                                      borderRadius: BorderRadius.circular(4),
+                                    ),
+                                    child: Text(
+                                      primary ? '切回主账号' : '设为主账号',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 8.5,
+                                        height: 1.2,
+                                        fontWeight: FontWeight.w600,
+                                        color: palette.accent,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
                         ],
                       ),
                       const SizedBox(height: 4),
@@ -964,39 +1015,8 @@ class _AccountPageState extends State<AccountPage> {
               ),
             Padding(
               padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
-              child: Wrap(
-                spacing: 8,
-                runSpacing: 8,
+              child: Row(
                 children: [
-                  FilledButton.tonalIcon(
-                    onPressed: _busy
-                        ? null
-                        : () {
-                            AppLog.instance.trace(
-                              "lib/pages/account_page.dart::_AccountPageState._account.closure#4",
-                            );
-                            _openImport(recoveryIdentity: identity);
-                          },
-                    icon: const Icon(Icons.key, size: 18),
-                    label: const Text('更新登录'),
-                  ),
-                  if (!primary || !active)
-                    OutlinedButton(
-                      onPressed: _busy
-                          ? null
-                          : () {
-                              AppLog.instance.trace(
-                                "lib/pages/account_page.dart::_AccountPageState._account.closure#5",
-                              );
-                              _run(() {
-                                AppLog.instance.trace(
-                                  "lib/pages/account_page.dart::_AccountPageState._account.closure#5.closure#1",
-                                );
-                                return widget.accounts.setPrimary(identity);
-                              });
-                            },
-                      child: Text(primary ? '切回主账号' : '设为主账号'),
-                    ),
                   OutlinedButton(
                     onPressed: _busy
                         ? null
@@ -1006,8 +1026,15 @@ class _AccountPageState extends State<AccountPage> {
                             );
                             _quota(identity);
                           },
+                    style: OutlinedButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      minimumSize: const Size(0, 36),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      visualDensity: VisualDensity.compact,
+                    ),
                     child: const Text('查询听时'),
                   ),
+                  const SizedBox(width: 6),
                   FilledButton(
                     onPressed: _busy
                         ? null
@@ -1017,8 +1044,33 @@ class _AccountPageState extends State<AccountPage> {
                             );
                             _claim(identity, uid);
                           },
+                    style: FilledButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      minimumSize: const Size(0, 36),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      visualDensity: VisualDensity.compact,
+                    ),
                     child: const Text('领取一次'),
                   ),
+                  const SizedBox(width: 6),
+                  OutlinedButton(
+                    onPressed: _busy
+                        ? null
+                        : () {
+                            AppLog.instance.trace(
+                              "lib/pages/account_page.dart::_AccountPageState._account.closure#4",
+                            );
+                            _openImport(recoveryIdentity: identity);
+                          },
+                    style: OutlinedButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      minimumSize: const Size(0, 36),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      visualDensity: VisualDensity.compact,
+                    ),
+                    child: const Text('更新登录'),
+                  ),
+                  const SizedBox(width: 6),
                   OutlinedButton(
                     onPressed: _busy
                         ? null
@@ -1028,6 +1080,13 @@ class _AccountPageState extends State<AccountPage> {
                             );
                             _remove(identity, uid);
                           },
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: Theme.of(context).colorScheme.error,
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      minimumSize: const Size(0, 36),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      visualDensity: VisualDensity.compact,
+                    ),
                     child: const Text('移除'),
                   ),
                 ],

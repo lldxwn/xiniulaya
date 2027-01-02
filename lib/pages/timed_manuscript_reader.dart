@@ -559,6 +559,13 @@ class _TimedManuscriptReaderState extends State<TimedManuscriptReader> {
   static const double _horizontalPadding = 22;
   static const double _maxTextWidth = 720;
 
+  /// 文本列宽：窄屏（手机）占满可用宽度；桌面宽屏随窗口按比例放大，
+  /// 上限 1200dp，保证长行阅读体验，避免左右大片空白。
+  static double _textColumnWidth(double available) {
+    if (available <= _maxTextWidth) return available;
+    return math.max(_maxTextWidth, math.min(available * 0.86, 1200));
+  }
+
   final ScrollController _scroll = ScrollController();
 
   List<int> _segmentStarts = const [];
@@ -685,7 +692,7 @@ class _TimedManuscriptReaderState extends State<TimedManuscriptReader> {
     return LayoutBuilder(
       builder: (context, constraints) {
         final viewportHeight = constraints.maxHeight;
-        final maxWidth = math.min(constraints.maxWidth, _maxTextWidth);
+        final maxWidth = _textColumnWidth(constraints.maxWidth);
         // Leave a 12dp gutter on the left for the active-line marker and
         // measure with exactly the width the text will later be given.
         final contentWidth = math.max(
@@ -752,7 +759,7 @@ class _TimedManuscriptReaderState extends State<TimedManuscriptReader> {
             ).createShader(bounds),
             child: Center(
               child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: _maxTextWidth),
+                constraints: BoxConstraints(maxWidth: maxWidth),
                 child: list,
               ),
             ),

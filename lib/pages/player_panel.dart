@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../api/xmly_client.dart';
 import '../api/xmly_experience.dart';
@@ -518,6 +519,8 @@ class _PlayerPanelState extends State<PlayerPanel> {
     _runtime.addListener(_likeContextChanged);
     _runtime.addListener(_manuscriptContextChanged);
     _runtime.addListener(_creatorContextChanged);
+    _runtime.addListener(_wakeLockSettingChanged);
+    _applyWakeLock();
     if (widget.expanded) {
       unawaited(_refreshFavorite());
       _refreshLikes();
@@ -527,6 +530,49 @@ class _PlayerPanelState extends State<PlayerPanel> {
   }
 
   bool? _immersiveApplied;
+
+  /// 是否持有屏幕常亮；只在全屏播放/文稿界面且开关开启时为 true。
+  bool _wakeLockHeld = false;
+
+  void _wakeLockSettingChanged() {
+    AppLog.instance.trace(
+      "lib/pages/player_panel.dart::_PlayerPanelState._wakeLockSettingChanged",
+    );
+    _applyWakeLock();
+  }
+
+  /// 仅在全屏播放页（含文稿页）且开关开启时保持常亮；迷你条、
+  /// 桌面底栏与其他页面一律不持有，退出界面自动释放。
+  void _applyWakeLock() {
+    final hold = widget.expanded && !widget.miniWindow && _runtime.keepScreenAwake;
+    if (hold && !_wakeLockHeld) {
+      _wakeLockHeld = true;
+      unawaited(WakelockPlus.enable());
+    } else if (!hold && _wakeLockHeld) {
+      _wakeLockHeld = false;
+      unawaited(WakelockPlus.disable());
+    }
+  }
+
+  Future<void> _toggleWakeLock() async {
+    AppLog.instance.trace(
+      "lib/pages/player_panel.dart::_PlayerPanelState._toggleWakeLock",
+    );
+    final current = _runtime.keepScreenAwake;
+    if (!current) {
+      final confirmed = await showConfirmationDialog(
+        context,
+        const Text('保持屏幕常亮'),
+        content: const Text(
+          '开启后，停留在播放界面或文稿界面时屏幕将保持常亮，不会自动息屏；'
+          '返回主页、设置等其他界面后会自动恢复系统息屏。',
+        ),
+        confirmLabel: '开启',
+      );
+      if (!confirmed || !mounted) return;
+    }
+    await _runtime.setKeepScreenAwake(!current);
+  }
 
   @override
   void didChangeDependencies() {
@@ -707,6 +753,11 @@ class _PlayerPanelState extends State<PlayerPanel> {
     _runtime.removeListener(_likeContextChanged);
     _runtime.removeListener(_manuscriptContextChanged);
     _runtime.removeListener(_creatorContextChanged);
+    _runtime.removeListener(_wakeLockSettingChanged);
+    if (_wakeLockHeld) {
+      _wakeLockHeld = false;
+      unawaited(WakelockPlus.disable());
+    }
     _creatorRequest++;
     _creatorCancelled?.complete();
     _creatorCancelled = null;
@@ -1573,6 +1624,43 @@ class _PlayerPanelState extends State<PlayerPanel> {
           ),
           const SizedBox(width: 8),
         ],
+        Semantics(
+          button: true,
+          label: '保持屏幕常亮',
+          child: Material(
+            color: palette.raised.withValues(alpha: .96),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(20),
+              side: BorderSide(
+                color: palette.hairline.withValues(alpha: .9),
+                width: .7,
+              ),
+            ),
+            elevation: 1.5,
+            shadowColor: Colors.black.withValues(alpha: .12),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              key: const ValueKey('manuscriptWakeToggle'),
+              onTap: _toggleWakeLock,
+              child: SizedBox(
+                width: 40,
+                height: 40,
+                child: Center(
+                  child: Icon(
+                    _runtime.keepScreenAwake
+                        ? Icons.light_mode
+                        : Icons.light_mode_outlined,
+                    size: 19,
+                    color: _runtime.keepScreenAwake
+                        ? palette.accent
+                        : palette.textPrimary,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(width: 8),
         Semantics(
           button: true,
           label: '调整文稿字号',

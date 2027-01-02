@@ -21,7 +21,7 @@ Future<bool> showConfirmationDialog(
             title: title,
             content: content,
             actions: [
-              TextButton(
+              OutlinedButton(
                 onPressed: () {
                   AppLog.instance.trace(
                     "lib/common/widgets/confirmation_dialog.dart::showConfirmationDialog.closure#1.closure#1",

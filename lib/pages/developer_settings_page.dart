@@ -589,74 +589,105 @@ class _DeveloperSettingsPageState extends State<DeveloperSettingsPage> {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             spacing: 8,
                             children: [
-                              Wrap(
-                                spacing: 8,
-                                runSpacing: 8,
+                              Row(
                                 children: [
-                                  FilledButton.icon(
-                                    onPressed: _busy || _selected == null
-                                        ? null
-                                        : () {
-                                            AppLog.instance.trace(
-                                              "lib/pages/developer_settings_page.dart::_DeveloperSettingsPageState.build.closure#1.closure#1.closure#3",
-                                            );
-                                            _export(clipboard: false);
-                                          },
-                                    icon: const Icon(Icons.save_alt, size: 18),
-                                    label: const Text('导出到文件'),
-                                  ),
-                                  OutlinedButton.icon(
-                                    onPressed: _busy || _selected == null
-                                        ? null
-                                        : () {
-                                            AppLog.instance.trace(
-                                              "lib/pages/developer_settings_page.dart::_DeveloperSettingsPageState.build.closure#1.closure#1.closure#4",
-                                            );
-                                            _export(clipboard: true);
-                                          },
-                                    icon: const Icon(
-                                      Icons.copy_outlined,
-                                      size: 18,
+                                  Expanded(
+                                    child: FilledButton.icon(
+                                      onPressed: _busy || _selected == null
+                                          ? null
+                                          : () {
+                                              AppLog.instance.trace(
+                                                "lib/pages/developer_settings_page.dart::_DeveloperSettingsPageState.build.closure#1.closure#1.closure#3",
+                                              );
+                                              _export(clipboard: false);
+                                            },
+                                      icon: const Icon(
+                                        Icons.save_alt,
+                                        size: 18,
+                                      ),
+                                      label: const Text('导出到文件'),
                                     ),
-                                    label: const Text('复制到剪贴板'),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: OutlinedButton.icon(
+                                      onPressed: _busy || _selected == null
+                                          ? null
+                                          : () {
+                                              AppLog.instance.trace(
+                                                "lib/pages/developer_settings_page.dart::_DeveloperSettingsPageState.build.closure#1.closure#1.closure#4",
+                                              );
+                                              _export(clipboard: true);
+                                            },
+                                      icon: const Icon(
+                                        Icons.copy_outlined,
+                                        size: 18,
+                                      ),
+                                      label: const Text('复制到剪贴板'),
+                                    ),
                                   ),
                                 ],
                               ),
-                              Wrap(
-                                spacing: 8,
-                                runSpacing: 8,
+                              Row(
                                 children: [
-                                  OutlinedButton.icon(
-                                    onPressed:
-                                        _busy ||
-                                            _selected == null ||
-                                            _selectedIsCurrent()
-                                        ? null
-                                        : _deleteSelected,
-                                    icon: const Icon(
-                                      Icons.delete_outline,
-                                      size: 18,
+                                  Expanded(
+                                    child: OutlinedButton(
+                                      onPressed:
+                                          _busy ||
+                                              _selected == null ||
+                                              _selectedIsCurrent()
+                                          ? null
+                                          : _deleteSelected,
+                                      style: OutlinedButton.styleFrom(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 8,
+                                        ),
+                                        minimumSize: const Size(0, 36),
+                                        tapTargetSize:
+                                            MaterialTapTargetSize.shrinkWrap,
+                                        visualDensity: VisualDensity.compact,
+                                      ),
+                                      child: const Text('删除此日志'),
                                     ),
-                                    label: const Text('删除此日志'),
                                   ),
-                                  OutlinedButton.icon(
-                                    onPressed:
-                                        _busy ||
-                                            !_sessions.any(
-                                              (session) => !session.isCurrent,
-                                            )
-                                        ? null
-                                        : _clearHistory,
-                                    icon: const Icon(
-                                      Icons.delete_sweep_outlined,
-                                      size: 18,
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: OutlinedButton(
+                                      onPressed:
+                                          _busy ||
+                                              !_sessions.any(
+                                                (session) =>
+                                                    !session.isCurrent,
+                                              )
+                                          ? null
+                                          : _clearHistory,
+                                      style: OutlinedButton.styleFrom(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 8,
+                                        ),
+                                        minimumSize: const Size(0, 36),
+                                        tapTargetSize:
+                                            MaterialTapTargetSize.shrinkWrap,
+                                        visualDensity: VisualDensity.compact,
+                                      ),
+                                      child: const Text('清空历史'),
                                     ),
-                                    label: const Text('清空历史'),
                                   ),
-                                  OutlinedButton.icon(
-                                    onPressed: _busy ? null : _refresh,
-                                    icon: const Icon(Icons.refresh, size: 18),
-                                    label: const Text('刷新'),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: OutlinedButton(
+                                      onPressed: _busy ? null : _refresh,
+                                      style: OutlinedButton.styleFrom(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 8,
+                                        ),
+                                        minimumSize: const Size(0, 36),
+                                        tapTargetSize:
+                                            MaterialTapTargetSize.shrinkWrap,
+                                        visualDensity: VisualDensity.compact,
+                                      ),
+                                      child: const Text('刷新'),
+                                    ),
                                   ),
                                 ],
                               ),

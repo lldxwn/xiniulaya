@@ -549,6 +549,28 @@ class AppRuntime extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// 播放/文稿界面“保持屏幕常亮”开关；离开这两个界面自动失效。
+  bool get keepScreenAwake {
+    AppLog.instance.trace(
+      'lib/services/app_runtime.dart::AppRuntime.keepScreenAwake.get',
+    );
+    return (storage.state['settings'] as Map)['keepScreenAwake'] as bool? ??
+        false;
+  }
+
+  Future<void> setKeepScreenAwake(bool value) async {
+    AppLog.instance.trace(
+      'lib/services/app_runtime.dart::AppRuntime.setKeepScreenAwake',
+    );
+    await storage.transaction((state) {
+      AppLog.instance.trace(
+        'lib/services/app_runtime.dart::AppRuntime.setKeepScreenAwake.closure#1',
+      );
+      (state['settings'] as Map)['keepScreenAwake'] = value;
+    });
+    notifyListeners();
+  }
+
   void changed() {
     AppLog.instance.trace("lib/services/app_runtime.dart::AppRuntime.changed");
 
